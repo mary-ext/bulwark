@@ -530,6 +530,57 @@ async fn refused_upstream_is_marked_down() {
 }
 
 #[tokio::test]
+async fn failover_stops_at_the_budget() {
+    let a = spawn_mock(Behaviour::Drop).await;
+    let b = spawn_mock(Behaviour::Drop).await;
+    let c = spawn_mock(Behaviour::Drop).await;
+    let pool = pool_of(&[a.addr, b.addr, c.addr]).await;
+    let timeout = settings().query_timeout;
+
+    let start = std::time::Instant::now();
+    assert!(pool.resolve(&make_query("budget.test.")).await.is_err());
+    let elapsed = start.elapsed();
+
+    assert!(
+        elapsed < timeout * 3,
+        "two timed-out attempts spend the budget: {elapsed:?}"
+    );
+    assert_eq!(c.received.load(Ordering::SeqCst), 0);
+    assert!(stat_for(&pool, c.addr).up, "an untried upstream stays up");
+}
+
+#[tokio::test]
+async fn fast_failures_do_not_spend_the_budget() {
+    let dead = spawn_mock(Behaviour::Drop).await;
+    let servfail = spawn_mock(Behaviour::Code(ResponseCode::ServFail)).await;
+    let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(7, 7, 7, 7), 0)).await;
+    let pool = pool_of(&[dead.addr, servfail.addr, good.addr]).await;
+
+    let resp = pool.resolve(&make_query("fast.test.")).await.unwrap();
+
+    assert_eq!(
+        resp.upstream,
+        format!("udp://{}", good.addr),
+        "one timeout plus a fast SERVFAIL still leaves room for a third attempt"
+    );
+}
+
+#[tokio::test]
+async fn all_down_tries_only_the_best_upstream() {
+    let a = spawn_mock(Behaviour::Drop).await;
+    let b = spawn_mock(Behaviour::Drop).await;
+    let pool = pool_of(&[a.addr, b.addr]).await;
+
+    assert!(pool.resolve(&make_query("down1.test.")).await.is_err());
+    assert!(!stat_for(&pool, a.addr).up && !stat_for(&pool, b.addr).up);
+    let before = a.received.load(Ordering::SeqCst) + b.received.load(Ordering::SeqCst);
+
+    assert!(pool.resolve(&make_query("down2.test.")).await.is_err());
+    let after = a.received.load(Ordering::SeqCst) + b.received.load(Ordering::SeqCst);
+    assert_eq!(after - before, 1, "one last-resort attempt, not a sweep");
+}
+
+#[tokio::test]
 async fn all_servfail_returns_the_servfail() {
     let servfail = spawn_mock(Behaviour::Code(ResponseCode::ServFail)).await;
     let pool = pool_of(&[servfail.addr]).await;

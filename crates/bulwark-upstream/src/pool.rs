@@ -80,6 +80,9 @@ fn startup_delay(max: Duration) -> Duration {
     max.mul_f64(rand::random::<f64>())
 }
 
+/// Stop starting attempts after this many query timeouts have elapsed.
+const FAILOVER_BUDGET: u32 = 2;
+
 /// Prevents connection churn between similarly fast upstreams.
 const LEADER_STICKY_FRACTION: f64 = 0.15;
 const LEADER_STICKY_FLOOR_MS: f64 = 5.0;
@@ -377,8 +380,20 @@ impl UpstreamPool {
         v
     }
 
+    #[cfg(test)]
     pub(crate) fn ordered(&self) -> Vec<Arc<Upstream>> {
         self.ranked().into_iter().map(|(_, u)| u).collect()
+    }
+
+    /// Healthy upstreams in rank order, or just the highest-ranked if all are down.
+    fn failover_order(&self) -> Vec<Arc<Upstream>> {
+        let ranked = self.ranked();
+        let healthy = ranked.iter().filter(|(r, _)| r.up).count();
+        ranked
+            .into_iter()
+            .take(healthy.max(1))
+            .map(|(_, u)| u)
+            .collect()
     }
 
     pub async fn resolve(&self, query: &Message) -> Result<Resolved> {
@@ -395,14 +410,13 @@ impl UpstreamPool {
                 (existing.clone(), None)
             } else {
                 drop(map);
-                let ordered = self.ordered();
+                let order = self.failover_order();
                 let timeout = self.settings.query_timeout;
                 let mut q = query.clone();
                 normalize_upstream_edns(&mut q);
-                let fut: ResolveFuture =
-                    async move { resolve_sequential(ordered, q, timeout).await }
-                        .boxed()
-                        .shared();
+                let fut: ResolveFuture = async move { resolve_sequential(order, q, timeout).await }
+                    .boxed()
+                    .shared();
                 let mut map = self.inflight.lock();
                 if let Some(existing) = map.get(&key) {
                     (existing.clone(), None)
@@ -474,15 +488,22 @@ async fn probe_loop(up: Arc<Upstream>, timeout: Duration, alpha: f64) {
         }
     }
 }
-async fn probe_shot(up: &Upstream, query: &Message, timeout: Duration) -> Result<Duration> {
+async fn timed_query(
+    transport: &dyn Transport,
+    query: &Message,
+    timeout: Duration,
+) -> Result<(Message, Duration)> {
     let start = Instant::now();
-    match tokio::time::timeout(timeout, up.transport.query(query)).await {
-        Ok(Ok(resp)) => match classify(&resp) {
-            Verdict::Answer => Ok(start.elapsed()),
-            Verdict::Reject | Verdict::SoftFail => Err(rcode_err(&resp)),
-        },
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err(UpstreamError::Timeout),
+    let resp = tokio::time::timeout(timeout, transport.query(query))
+        .await
+        .map_err(|_| UpstreamError::Timeout)??;
+    Ok((resp, start.elapsed()))
+}
+async fn probe_shot(up: &Upstream, query: &Message, timeout: Duration) -> Result<Duration> {
+    let (resp, rtt) = timed_query(&*up.transport, query, timeout).await?;
+    match classify(&resp) {
+        Verdict::Answer => Ok(rtt),
+        Verdict::Reject | Verdict::SoftFail => Err(rcode_err(&resp)),
     }
 }
 /// Uses the first shot for liveness and the second for latency.
@@ -511,18 +532,21 @@ fn classify(resp: &Message) -> Verdict {
 fn rcode_err(resp: &Message) -> UpstreamError {
     UpstreamError::Rcode(format!("{:?}", resp.metadata.response_code))
 }
+/// Each attempt gets a full timeout and may overrun the failover budget by that much.
 async fn resolve_sequential(
-    ordered: Vec<Arc<Upstream>>,
+    order: Vec<Arc<Upstream>>,
     query: Message,
     timeout: Duration,
 ) -> SharedResult<Resolved> {
+    let started = Instant::now();
     let mut last = UpstreamError::NoUpstreams;
     let mut fallback: Option<Resolved> = None;
-    for up in ordered {
-        let start = Instant::now();
-        match tokio::time::timeout(timeout, up.transport.query(&query)).await {
-            Ok(Ok(resp)) => {
-                let rtt = start.elapsed();
+    for up in order {
+        if started.elapsed() >= timeout * FAILOVER_BUDGET {
+            break;
+        }
+        match timed_query(&*up.transport, &query, timeout).await {
+            Ok((resp, rtt)) => {
                 let rtt_ms = rtt.as_secs_f64() * 1000.0;
                 match classify(&resp) {
                     Verdict::Answer => {
@@ -550,13 +574,9 @@ async fn resolve_sequential(
                     }
                 }
             }
-            Ok(Err(e)) => {
+            Err(e) => {
                 up.record_live_failure(&e);
                 last = e;
-            }
-            Err(_) => {
-                up.record_live_failure(&UpstreamError::Timeout);
-                last = UpstreamError::Timeout;
             }
         }
     }
@@ -615,11 +635,8 @@ pub async fn test_spec(
     q.set_query_class(DNSClass::IN);
     msg.queries.push(q);
 
-    let start = Instant::now();
-    tokio::time::timeout(timeout, transport.query(&msg))
-        .await
-        .map_err(|_| UpstreamError::Timeout)??;
-    Ok(start.elapsed())
+    let (_, rtt) = timed_query(&*transport, &msg, timeout).await?;
+    Ok(rtt)
 }
 
 #[cfg(test)]
