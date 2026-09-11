@@ -171,6 +171,19 @@ async fn failed_first_shot_marks_down_without_a_second_shot() {
 }
 
 #[tokio::test]
+async fn refused_probe_marks_upstream_down() {
+    let mock = spawn_mock(Behaviour::Code(ResponseCode::Refused)).await;
+    let pool = pool_of(&[mock.addr]).await;
+
+    pool.probe_all().await;
+
+    assert!(
+        !stat_for(&pool, mock.addr).up,
+        "an upstream that refuses `NS .` is unusable"
+    );
+}
+
+#[tokio::test]
 async fn repeated_warm_shot_failures_never_mark_an_upstream_down() {
     let mock = spawn_mock(Behaviour::ColdShotOnly(Ipv4Addr::new(1, 2, 3, 4))).await;
     let pool = pool_of(&[mock.addr]).await;
@@ -515,17 +528,21 @@ async fn fails_over_past_a_fast_servfail() {
 }
 
 #[tokio::test]
-async fn refused_upstream_is_marked_down() {
+async fn live_refused_fails_over_without_marking_down() {
     let refused = spawn_mock(Behaviour::Code(ResponseCode::Refused)).await;
     let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(8, 8, 8, 8), 0)).await;
     let pool = pool_of(&[refused.addr, good.addr]).await;
 
-    let resp = pool.resolve(&make_query("ref.test.")).await.unwrap();
-    assert_eq!(resp.upstream, format!("udp://{}", good.addr));
+    for name in ["ref1.test.", "ref2.test."] {
+        let resp = pool.resolve(&make_query(name)).await.unwrap();
+        assert_eq!(resp.upstream, format!("udp://{}", good.addr));
+    }
 
-    assert!(
-        !stat_for(&pool, refused.addr).up,
-        "a REFUSED upstream must be marked down"
+    let stat = stat_for(&pool, refused.addr);
+    assert!(stat.up, "a REFUSED answer may be query-specific");
+    assert_eq!(
+        stat.total_failures, 2,
+        "but it still counts as a failed query"
     );
 }
 

@@ -501,9 +501,10 @@ async fn timed_query(
 }
 async fn probe_shot(up: &Upstream, query: &Message, timeout: Duration) -> Result<Duration> {
     let (resp, rtt) = timed_query(&*up.transport, query, timeout).await?;
-    match classify(&resp) {
-        Verdict::Answer => Ok(rtt),
-        Verdict::Reject | Verdict::SoftFail => Err(rcode_err(&resp)),
+    if answered(&resp) {
+        Ok(rtt)
+    } else {
+        Err(rcode_err(&resp))
     }
 }
 /// Uses the first shot for liveness and the second for latency.
@@ -517,22 +518,20 @@ async fn probe_once(up: &Upstream, query: &Message, timeout: Duration, alpha: f6
         Err(e) => up.record_probe_alive(&e),
     }
 }
-enum Verdict {
-    Answer,
-    Reject,
-    SoftFail,
-}
-fn classify(resp: &Message) -> Verdict {
-    match resp.metadata.response_code {
-        ResponseCode::Refused | ResponseCode::NotImp => Verdict::Reject,
-        ResponseCode::ServFail | ResponseCode::FormErr => Verdict::SoftFail,
-        _ => Verdict::Answer,
-    }
+fn answered(resp: &Message) -> bool {
+    !matches!(
+        resp.metadata.response_code,
+        ResponseCode::Refused
+            | ResponseCode::NotImp
+            | ResponseCode::ServFail
+            | ResponseCode::FormErr
+    )
 }
 fn rcode_err(resp: &Message) -> UpstreamError {
     UpstreamError::Rcode(format!("{:?}", resp.metadata.response_code))
 }
 /// Each attempt gets a full timeout and may overrun the failover budget by that much.
+/// Only transport failures mark an upstream down here; error rcodes may be query-specific.
 async fn resolve_sequential(
     order: Vec<Arc<Upstream>>,
     query: Message,
@@ -548,31 +547,24 @@ async fn resolve_sequential(
         match timed_query(&*up.transport, &query, timeout).await {
             Ok((resp, rtt)) => {
                 let rtt_ms = rtt.as_secs_f64() * 1000.0;
-                match classify(&resp) {
-                    Verdict::Answer => {
-                        up.record_live_success(rtt);
-                        return Ok(Resolved {
-                            message: resp,
-                            upstream: up.name.clone(),
-                            rtt_ms,
-                        });
-                    }
-                    verdict => {
-                        let err = rcode_err(&resp);
-                        match verdict {
-                            Verdict::Reject => up.record_live_failure(&err),
-                            _ => up.record_soft_failure(&err),
-                        }
-                        if fallback.is_none() {
-                            fallback = Some(Resolved {
-                                message: resp,
-                                upstream: up.name.clone(),
-                                rtt_ms,
-                            });
-                        }
-                        last = err;
-                    }
+                if answered(&resp) {
+                    up.record_live_success(rtt);
+                    return Ok(Resolved {
+                        message: resp,
+                        upstream: up.name.clone(),
+                        rtt_ms,
+                    });
                 }
+                let err = rcode_err(&resp);
+                up.record_soft_failure(&err);
+                if fallback.is_none() {
+                    fallback = Some(Resolved {
+                        message: resp,
+                        upstream: up.name.clone(),
+                        rtt_ms,
+                    });
+                }
+                last = err;
             }
             Err(e) => {
                 up.record_live_failure(&e);
