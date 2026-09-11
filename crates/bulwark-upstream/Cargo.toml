@@ -24,7 +24,6 @@ serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
-arc-swap.workspace = true
 rand.workspace = true
 
 [dev-dependencies]

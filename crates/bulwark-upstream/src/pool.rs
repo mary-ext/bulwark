@@ -19,7 +19,6 @@ use crate::doq::DoqTransport;
 use crate::dot::DotTransport;
 use crate::error::{Result, SharedResult, UpstreamError};
 use crate::plain::{TcpTransport, UdpTransport};
-use crate::probe_log::{now_ms, ProbeErrorKind, ProbeEvent, ProbeLog, ProbeOutcome};
 use crate::spec::{Host, TransportKind, UpstreamSpec};
 use crate::transport::{normalize_upstream_edns, QueryKey, Transport};
 
@@ -118,7 +117,6 @@ struct Health {
     /// Smoothed probe latency used for routing.
     probe_ewma_ms: f64,
     probe_samples: u64,
-    probe_at: Option<Instant>,
     /// New upstreams remain eligible until they cross the failure threshold.
     up: bool,
     consecutive_failures: u32,
@@ -127,12 +125,8 @@ struct Health {
     total_failures: u64,
     /// Most recent live-query latency.
     last_rtt_ms: Option<f64>,
-    /// Smoothed live-query latency for telemetry only.
-    live_ewma_ms: f64,
-    live_samples: u64,
-    /// Last selection rank and whether hysteresis retained the lead.
+    /// Last selection rank, which sets the healthy probe cadence.
     last_rank: Option<u16>,
-    lead_held: bool,
     last_error: Option<String>,
     /// Next scheduled probe; `None` means immediately due.
     next_probe_at: Option<Instant>,
@@ -143,16 +137,12 @@ impl Default for Health {
         Self {
             probe_ewma_ms: 0.0,
             probe_samples: 0,
-            probe_at: None,
             up: true,
             consecutive_failures: 0,
             total_queries: 0,
             total_failures: 0,
             last_rtt_ms: None,
-            live_ewma_ms: 0.0,
-            live_samples: 0,
             last_rank: None,
-            lead_held: false,
             last_error: None,
             next_probe_at: None,
         }
@@ -164,37 +154,6 @@ impl Health {
     fn routing_latency_ms(&self) -> Option<f64> {
         (self.probe_samples > 0).then_some(self.probe_ewma_ms)
     }
-
-    /// Returns telemetry-only live-query latency.
-    fn live_latency_ms(&self) -> Option<f64> {
-        (self.live_samples > 0).then_some(self.live_ewma_ms)
-    }
-
-    /// Captures probe telemetry while holding the health lock.
-    fn snapshot(&self) -> ProbeSnapshot {
-        ProbeSnapshot {
-            ewma_ms: self.routing_latency_ms(),
-            up: self.up,
-            consecutive_failures: self.consecutive_failures,
-            live_ewma_ms: self.live_latency_ms(),
-            live_queries: self.total_queries,
-            live_failures: self.total_failures,
-            rank: self.last_rank,
-            lead_held: self.lead_held,
-        }
-    }
-}
-
-/// Health fields captured after a probe update.
-struct ProbeSnapshot {
-    ewma_ms: Option<f64>,
-    up: bool,
-    consecutive_failures: u32,
-    live_ewma_ms: Option<f64>,
-    live_queries: u64,
-    live_failures: u64,
-    rank: Option<u16>,
-    lead_held: bool,
 }
 
 /// A single upstream and its live health.
@@ -207,35 +166,29 @@ pub struct Upstream {
 
 impl Upstream {
     /// Records a successful live query without changing probe-based routing data.
-    fn record_live_success(&self, rtt: Duration, alpha: f64) {
+    fn record_live_success(&self, rtt: Duration) {
         let mut h = self.health.lock();
-        let ms = rtt.as_secs_f64() * 1000.0;
         h.total_queries += 1;
-        h.last_rtt_ms = Some(ms);
-        h.live_ewma_ms = ewma(h.live_samples, h.live_ewma_ms, ms, alpha);
-        h.live_samples += 1;
+        h.last_rtt_ms = Some(rtt.as_secs_f64() * 1000.0);
         h.consecutive_failures = 0;
         h.up = true;
         h.last_error = None;
     }
 
     /// Records a successful probe and schedules the next one.
-    fn record_probe_success(&self, rtt: Duration, alpha: f64) -> ProbeSnapshot {
+    fn record_probe_success(&self, rtt: Duration, alpha: f64) {
         let mut h = self.health.lock();
         let ms = rtt.as_secs_f64() * 1000.0;
         h.probe_ewma_ms = ewma(h.probe_samples, h.probe_ewma_ms, ms, alpha);
         h.probe_samples += 1;
-        h.probe_at = Some(Instant::now());
         self.fold_probe_alive(&mut h);
-        h.snapshot()
     }
 
     /// Records reachability without updating latency.
-    fn record_probe_alive(&self, err: &UpstreamError) -> ProbeSnapshot {
+    fn record_probe_alive(&self, err: &UpstreamError) {
         let mut h = self.health.lock();
         self.fold_probe_alive(&mut h);
         h.last_error = Some(err.to_string());
-        h.snapshot()
     }
 
     fn fold_probe_alive(&self, h: &mut Health) {
@@ -254,10 +207,9 @@ impl Upstream {
     }
 
     /// Records a probe failure without changing live-query counters.
-    fn record_probe_failure(&self, err: &UpstreamError, threshold: u32) -> ProbeSnapshot {
+    fn record_probe_failure(&self, err: &UpstreamError, threshold: u32) {
         let mut h = self.health.lock();
         self.fold_failure(&mut h, err, threshold);
-        h.snapshot()
     }
 
     /// Applies shared failure and recovery scheduling state.
@@ -374,7 +326,6 @@ pub struct UpstreamPool {
     current_leader: Mutex<Option<Arc<Upstream>>>,
     settings: PoolSettings,
     bootstrap: SharedBootstrap,
-    probe_log: Arc<ProbeLog>,
     probe_tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -407,12 +358,8 @@ impl UpstreamPool {
             current_leader: Mutex::new(None),
             settings,
             bootstrap,
-            probe_log: Arc::new(ProbeLog::new(false)),
             probe_tasks: Vec::new(),
         })
-    }
-    pub fn set_probe_log(&mut self, probe_log: Arc<ProbeLog>) {
-        self.probe_log = probe_log;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -434,7 +381,6 @@ impl UpstreamPool {
         v.sort_by_key(|u| u.sort_key());
 
         let mut leader = self.current_leader.lock();
-        let mut held_lead = false;
         if let Some(cur) = leader.as_ref() {
             if let Some(pos) = v.iter().position(|u| Arc::ptr_eq(u, cur)) {
                 if pos != 0 {
@@ -445,7 +391,6 @@ impl UpstreamPool {
                         if inc - best <= switch_margin(inc) {
                             let held = v.remove(pos);
                             v.insert(0, held);
-                            held_lead = true;
                         }
                     }
                 }
@@ -453,9 +398,7 @@ impl UpstreamPool {
         }
         *leader = v.first().cloned();
         for (i, u) in v.iter().enumerate() {
-            let mut h = u.health.lock();
-            h.last_rank = Some(i.min(u16::MAX as usize) as u16);
-            h.lead_held = i == 0 && held_lead;
+            u.health.lock().last_rank = Some(i.min(u16::MAX as usize) as u16);
         }
         v
     }
@@ -476,11 +419,10 @@ impl UpstreamPool {
                 let ordered = self.ordered();
                 let timeout = self.settings.query_timeout;
                 let threshold = self.settings.failure_threshold;
-                let alpha = self.settings.ewma_alpha;
                 let mut q = query.clone();
                 normalize_upstream_edns(&mut q);
                 let fut: ResolveFuture =
-                    async move { resolve_sequential(ordered, q, timeout, threshold, alpha).await }
+                    async move { resolve_sequential(ordered, q, timeout, threshold).await }
                         .boxed()
                         .shared();
                 let mut map = self.inflight.lock();
@@ -510,7 +452,7 @@ impl UpstreamPool {
     pub async fn probe_all(&self) {
         let query = probe_query();
         for up in &self.upstreams {
-            probe_once(up, &query, &self.settings, &self.probe_log).await;
+            probe_once(up, &query, &self.settings).await;
         }
     }
     pub fn start_probing(&mut self) {
@@ -518,9 +460,8 @@ impl UpstreamPool {
             up.schedule_initial_probe();
             let up = up.clone();
             let settings = self.settings.clone();
-            let probe_log = self.probe_log.clone();
             self.probe_tasks
-                .push(tokio::spawn(probe_loop(up, settings, probe_log)));
+                .push(tokio::spawn(probe_loop(up, settings)));
         }
     }
     pub fn adopt_health_from(&self, old: &UpstreamPool) {
@@ -537,75 +478,36 @@ impl UpstreamPool {
         }
     }
 }
-async fn probe_loop(up: Arc<Upstream>, settings: PoolSettings, probe_log: Arc<ProbeLog>) {
+async fn probe_loop(up: Arc<Upstream>, settings: PoolSettings) {
     let query = probe_query();
     loop {
         match up.probe_due_in(Instant::now()) {
             Some(remaining) => tokio::time::sleep(remaining).await,
-            None => probe_once(&up, &query, &settings, &probe_log).await,
+            None => probe_once(&up, &query, &settings).await,
         }
     }
 }
-enum Shot {
-    Answered(Duration),
-    Failed(ProbeOutcome, UpstreamError),
-}
-async fn probe_shot(up: &Upstream, query: &Message, timeout: Duration) -> Shot {
+async fn probe_shot(up: &Upstream, query: &Message, timeout: Duration) -> Result<Duration> {
     let start = Instant::now();
     match tokio::time::timeout(timeout, up.transport.query(query)).await {
         Ok(Ok(resp)) => match classify(&resp) {
-            Verdict::Answer => Shot::Answered(start.elapsed()),
-            Verdict::Reject => Shot::Failed(ProbeOutcome::Reject, rcode_err(&resp)),
-            Verdict::SoftFail => Shot::Failed(ProbeOutcome::SoftFail, rcode_err(&resp)),
+            Verdict::Answer => Ok(start.elapsed()),
+            Verdict::Reject | Verdict::SoftFail => Err(rcode_err(&resp)),
         },
-        Ok(Err(e)) => Shot::Failed(ProbeOutcome::Error, e),
-        Err(_) => Shot::Failed(ProbeOutcome::Timeout, UpstreamError::Timeout),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(UpstreamError::Timeout),
     }
 }
 /// Uses the first shot for liveness and the second for latency.
-async fn probe_once(up: &Upstream, query: &Message, settings: &PoolSettings, probe_log: &ProbeLog) {
-    let (outcome, first_rtt_ms, rtt_ms, snap, err) =
-        match probe_shot(up, query, settings.query_timeout).await {
-            Shot::Answered(first) => {
-                let first_ms = Some(first.as_secs_f64() * 1000.0);
-                match probe_shot(up, query, settings.query_timeout).await {
-                    Shot::Answered(warm) => {
-                        let snap = up.record_probe_success(warm, settings.ewma_alpha);
-                        let ms = warm.as_secs_f64() * 1000.0;
-                        (ProbeOutcome::Answer, first_ms, Some(ms), snap, None)
-                    }
-                    Shot::Failed(_, e) => {
-                        let snap = up.record_probe_alive(&e);
-                        (ProbeOutcome::MeasureFail, first_ms, None, snap, Some(e))
-                    }
-                }
-            }
-            Shot::Failed(outcome, e) => {
-                let snap = up.record_probe_failure(&e, settings.failure_threshold);
-                (outcome, None, None, snap, Some(e))
-            }
-        };
-    if probe_log.is_enabled() {
-        let error_kind = err.as_ref().map(ProbeErrorKind::from_error);
-        probe_log.push(ProbeEvent {
-            time_ms: now_ms(),
-            upstream: up.spec.display.clone(),
-            name: up.name.clone(),
-            kind: up.spec.kind,
-            outcome,
-            rtt_ms,
-            first_rtt_ms,
-            ewma_ms: snap.ewma_ms,
-            up: snap.up,
-            consecutive_failures: snap.consecutive_failures,
-            detail: err.map(|e| e.to_string()),
-            error_kind,
-            live_ewma_ms: snap.live_ewma_ms,
-            live_queries: snap.live_queries,
-            live_failures: snap.live_failures,
-            rank: snap.rank,
-            lead_held: snap.lead_held,
-        });
+async fn probe_once(up: &Upstream, query: &Message, settings: &PoolSettings) {
+    let timeout = settings.query_timeout;
+    if let Err(e) = probe_shot(up, query, timeout).await {
+        up.record_probe_failure(&e, settings.failure_threshold);
+        return;
+    }
+    match probe_shot(up, query, timeout).await {
+        Ok(warm) => up.record_probe_success(warm, settings.ewma_alpha),
+        Err(e) => up.record_probe_alive(&e),
     }
 }
 enum Verdict {
@@ -628,7 +530,6 @@ async fn resolve_sequential(
     query: Message,
     timeout: Duration,
     threshold: u32,
-    alpha: f64,
 ) -> SharedResult<Resolved> {
     let mut last = UpstreamError::NoUpstreams;
     let mut fallback: Option<Resolved> = None;
@@ -640,7 +541,7 @@ async fn resolve_sequential(
                 let rtt_ms = rtt.as_secs_f64() * 1000.0;
                 match classify(&resp) {
                     Verdict::Answer => {
-                        up.record_live_success(rtt, alpha);
+                        up.record_live_success(rtt);
                         return Ok(Resolved {
                             message: resp,
                             upstream: up.name.clone(),
@@ -784,7 +685,6 @@ mod backoff_tests {
         let h = Health {
             probe_ewma_ms: 19.0,
             probe_samples: 1,
-            probe_at: Some(Instant::now()),
             last_rtt_ms: Some(120.0),
             ..Health::default()
         };

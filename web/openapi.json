@@ -450,46 +450,6 @@
         }
       }
     },
-    "/api/config/upstreamlog": {
-      "put": {
-        "tags": [
-          "config"
-        ],
-        "operationId": "put_upstream_log",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpstreamLogConfig"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/config/upstreams": {
       "put": {
         "tags": [
@@ -1164,62 +1124,6 @@
         }
       }
     },
-    "/api/upstreamlog": {
-      "delete": {
-        "tags": [
-          "upstreamlog"
-        ],
-        "operationId": "clear_upstream_log",
-        "responses": {
-          "200": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OkResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/upstreamlog/export": {
-      "get": {
-        "tags": [
-          "upstreamlog"
-        ],
-        "operationId": "export_upstream_log",
-        "responses": {
-          "200": {
-            "description": "Probe telemetry as newline-delimited JSON",
-            "content": {
-              "application/x-ndjson": {}
-            }
-          },
-          "401": {
-            "description": "",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/upstreams": {
       "get": {
         "tags": [
@@ -1547,9 +1451,6 @@
           },
           "stats": {
             "$ref": "#/components/schemas/StatsConfig"
-          },
-          "upstream_log": {
-            "$ref": "#/components/schemas/UpstreamLogConfig"
           },
           "upstreams": {
             "$ref": "#/components/schemas/UpstreamsConfig"
@@ -2283,26 +2184,6 @@
           "quic"
         ]
       },
-      "UpstreamLogConfig": {
-        "type": "object",
-        "description": "Upstream probe telemetry settings.",
-        "properties": {
-          "enabled": {
-            "type": "boolean",
-            "description": "Enables probe telemetry at runtime."
-          },
-          "persist": {
-            "type": "boolean",
-            "description": "Persists telemetry across restarts. Applied at startup."
-          },
-          "retention_days": {
-            "type": "integer",
-            "format": "int32",
-            "description": "Retention in days; 0 disables time-based pruning.",
-            "minimum": 0
-          }
-        }
-      },
       "UpstreamStatDto": {
         "type": "object",
         "description": "Per-upstream statistics for the UI.",
@@ -2400,10 +2281,6 @@
     {
       "name": "querylog",
       "description": "Query log browsing"
-    },
-    {
-      "name": "upstreamlog",
-      "description": "Upstream probe telemetry export and reset"
     },
     {
       "name": "upstreams",

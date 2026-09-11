@@ -41,8 +41,6 @@ pub struct Config {
     #[serde(default)]
     pub query_log: QueryLogConfig,
     #[serde(default)]
-    pub upstream_log: UpstreamLogConfig,
-    #[serde(default)]
     pub stats: StatsConfig,
     #[serde(default)]
     pub privacy: PrivacyConfig,
@@ -60,7 +58,6 @@ impl Default for Config {
             filtering: FilteringConfig::default(),
             clients: Vec::new(),
             query_log: QueryLogConfig::default(),
-            upstream_log: UpstreamLogConfig::default(),
             stats: StatsConfig::default(),
             privacy: PrivacyConfig::default(),
             auth: AuthConfig::default(),
@@ -303,30 +300,6 @@ impl Default for QueryLogConfig {
     }
 }
 
-/// Upstream probe telemetry settings.
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
-pub struct UpstreamLogConfig {
-    /// Enables probe telemetry at runtime.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Persists telemetry across restarts. Applied at startup.
-    #[serde(default = "btrue")]
-    pub persist: bool,
-    /// Retention in days; 0 disables time-based pruning.
-    #[serde(default = "default_probe_log_retention_days")]
-    pub retention_days: u32,
-}
-
-impl Default for UpstreamLogConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            persist: true,
-            retention_days: default_probe_log_retention_days(),
-        }
-    }
-}
-
 /// Privacy settings shared by logging and statistics.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct PrivacyConfig {
@@ -549,6 +522,15 @@ mod tests {
         let mut cfg = Config::default();
         cfg.upstreams.servers = "# everything is off\n#1.1.1.1\n".into();
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn removed_sections_are_ignored() {
+        let yaml = "version: 1\nupstream_log:\n  enabled: true\n  retention_days: 7\n";
+        let cfg: Config = serde_yaml::from_str(yaml).unwrap();
+        assert!(!serde_yaml::to_string(&cfg)
+            .unwrap()
+            .contains("upstream_log"));
     }
 
     #[test]

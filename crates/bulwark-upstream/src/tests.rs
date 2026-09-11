@@ -12,10 +12,7 @@ use hickory_proto::rr::rdata::A;
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use tokio::net::UdpSocket;
 
-use tokio::sync::mpsc::Receiver;
-
 use crate::pool::{PoolEntry, PoolSettings, Upstream, UpstreamPool, UpstreamStat};
-use crate::probe_log::{ProbeEvent, ProbeLog, ProbeOutcome};
 use crate::spec::UpstreamSpec;
 use crate::transport::{decode, encode};
 struct Mock {
@@ -119,15 +116,6 @@ fn stat_for(pool: &UpstreamPool, addr: SocketAddr) -> UpstreamStat {
         .unwrap()
 }
 
-async fn pool_with_probe_log(addr: SocketAddr) -> (UpstreamPool, Receiver<ProbeEvent>) {
-    let mut pool = pool_of(&[addr]).await;
-    let probe_log = Arc::new(ProbeLog::new(true));
-    let (tx, rx) = tokio::sync::mpsc::channel(8);
-    probe_log.set_sink(tx);
-    pool.set_probe_log(probe_log);
-    (pool, rx)
-}
-
 #[tokio::test]
 async fn resolves_via_udp_and_restores_id() {
     let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
@@ -141,118 +129,46 @@ async fn resolves_via_udp_and_restores_id() {
 }
 
 #[tokio::test]
-async fn successful_probe_emits_telemetry_event() {
+async fn successful_probe_seeds_routing_latency() {
     let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
-    let (pool, mut rx) = pool_with_probe_log(mock.addr).await;
+    let pool = pool_of(&[mock.addr]).await;
 
     pool.probe_all().await;
 
-    let ev = rx.try_recv().expect("a probe event was emitted");
-    assert_eq!(ev.outcome, ProbeOutcome::Answer);
-    assert_eq!(ev.upstream, format!("udp://{}", mock.addr));
-    assert!(ev.rtt_ms.is_some());
-    assert!(
-        ev.first_rtt_ms.is_some(),
-        "both shots answered, so both are recorded"
-    );
     assert_eq!(
         mock.received.load(Ordering::SeqCst),
         2,
         "one probe is two queries: warm the connection, then measure on it"
     );
+    let stat = stat_for(&pool, mock.addr);
+    assert!(stat.up);
     assert!(
-        ev.ewma_ms.is_some(),
+        stat.avg_rtt_ms.is_some(),
         "first successful probe seeds the routing EWMA"
     );
-    assert!(ev.up);
-    assert_eq!(ev.consecutive_failures, 0);
-    assert!(ev.detail.is_none(), "a clean answer carries no detail");
-    assert!(
-        ev.error_kind.is_none(),
-        "a clean answer carries no error kind"
-    );
-    assert!(ev.live_ewma_ms.is_none(), "no live queries → no live EWMA");
-    assert_eq!(ev.live_queries, 0);
-    assert!(ev.rank.is_none(), "no selection has run yet");
-    assert!(!ev.lead_held);
+    assert!(stat.last_error.is_none());
+    assert_eq!(stat.total_queries, 0, "probes are not live queries");
 }
 
 #[tokio::test]
-async fn probe_event_captures_live_traffic_and_rank() {
-    let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
-    let (pool, mut rx) = pool_with_probe_log(mock.addr).await;
-    pool.resolve(&make_query("a.test.")).await.unwrap();
-    pool.probe_all().await;
-
-    let ev = rx.try_recv().expect("a probe event was emitted");
-    assert!(
-        ev.live_ewma_ms.is_some(),
-        "probe captures the live-query EWMA once real traffic has flowed"
-    );
-    assert_eq!(ev.live_queries, 1);
-    assert_eq!(ev.live_failures, 0);
-    assert_eq!(ev.rank, Some(0), "the sole upstream ranks first");
-    assert!(
-        !ev.lead_held,
-        "a raw-fastest leader isn't a hysteresis hold"
-    );
-}
-
-#[tokio::test]
-async fn failed_probe_emits_failure_event() {
+async fn failed_first_shot_marks_down_without_a_second_shot() {
     let mock = spawn_mock(Behaviour::Drop).await;
-    let (pool, mut rx) = pool_with_probe_log(mock.addr).await;
+    let pool = pool_of(&[mock.addr]).await;
 
     pool.probe_all().await;
 
-    let ev = rx.try_recv().expect("a probe event was emitted");
-    assert_eq!(ev.outcome, ProbeOutcome::Timeout);
-    assert!(ev.rtt_ms.is_none(), "a failed probe has no RTT");
-    assert!(
-        ev.first_rtt_ms.is_none(),
-        "the failed shot has no RTT either"
-    );
     assert_eq!(
         mock.received.load(Ordering::SeqCst),
         1,
         "a first shot that fails is the whole probe — no second shot is sent"
     );
+    let stat = stat_for(&pool, mock.addr);
+    assert!(!stat.up);
     assert!(
-        ev.ewma_ms.is_none(),
+        stat.avg_rtt_ms.is_none(),
         "no successful probe yet → no routing latency"
     );
-    assert!(ev.detail.is_some());
-    assert!(!ev.up);
-    assert_eq!(ev.consecutive_failures, 1);
-}
-
-#[tokio::test]
-async fn warm_shot_failure_leaves_liveness_alone() {
-    let mock = spawn_mock(Behaviour::ColdShotOnly(Ipv4Addr::new(1, 2, 3, 4))).await;
-    let (pool, mut rx) = pool_with_probe_log(mock.addr).await;
-
-    pool.probe_all().await;
-
-    let ev = rx.try_recv().expect("a probe event was emitted");
-    assert_eq!(ev.outcome, ProbeOutcome::MeasureFail);
-    assert!(
-        ev.first_rtt_ms.is_some(),
-        "the cold shot answered and proved reachability"
-    );
-    assert!(ev.rtt_ms.is_none(), "the warm shot produced no sample");
-    assert!(
-        ev.ewma_ms.is_none(),
-        "an unusable cycle must not seed the routing EWMA"
-    );
-    assert!(ev.up, "a reachable upstream stays up");
-    assert_eq!(
-        ev.consecutive_failures, 0,
-        "the cold shot answered, so nothing counts against liveness"
-    );
-    assert!(
-        ev.detail.is_some(),
-        "the warm-shot error is still reported for diagnostics"
-    );
+    assert!(stat.last_error.is_some());
 }
 
 #[tokio::test]
@@ -270,32 +186,26 @@ async fn repeated_warm_shot_failures_never_mark_an_upstream_down() {
         stat.avg_rtt_ms.is_none(),
         "no cycle yielded a usable latency sample"
     );
+    assert!(
+        stat.last_error.is_some(),
+        "the warm-shot error is still reported for diagnostics"
+    );
 }
 
 #[tokio::test]
 async fn probe_routes_on_the_second_shot_not_the_connection_setup() {
     const SETUP_MS: u64 = 200;
     let mock = spawn_mock(Behaviour::SlowFirst(Ipv4Addr::new(1, 2, 3, 4), SETUP_MS)).await;
-    let (pool, mut rx) = pool_with_probe_log(mock.addr).await;
+    let pool = pool_of(&[mock.addr]).await;
 
     pool.probe_all().await;
 
-    let ev = rx.try_recv().expect("a probe event was emitted");
-    assert_eq!(ev.outcome, ProbeOutcome::Answer);
-    let first = ev.first_rtt_ms.expect("the setup shot answered");
-    let rtt = ev.rtt_ms.expect("the measured shot answered");
-    assert!(
-        first >= SETUP_MS as f64,
-        "the first shot pays the setup cost: {first}ms"
-    );
+    let rtt = stat_for(&pool, mock.addr)
+        .avg_rtt_ms
+        .expect("the measured shot answered");
     assert!(
         rtt < SETUP_MS as f64 / 2.0,
-        "the routing figure skips it: {rtt}ms"
-    );
-    assert_eq!(
-        ev.ewma_ms,
-        Some(rtt),
-        "the first successful probe seeds the routing EWMA from the second shot"
+        "the routing figure skips the setup cost: {rtt}ms"
     );
 }
 

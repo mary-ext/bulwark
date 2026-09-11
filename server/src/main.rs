@@ -10,9 +10,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bulwark::app::{self, AppState, Paths};
-use bulwark::{api, assets, auth, persist, probe_store, store};
+use bulwark::{api, assets, auth, persist, store};
 use bulwark_config::Config;
-use bulwark_upstream::ProbeLog;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
@@ -49,9 +48,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!(data_dir = %paths.data_dir.display(), "starting bulwark");
 
-    let probe_log = Arc::new(ProbeLog::new(config.upstream_log.enabled));
-
-    let engine = app::build_engine(&config, &paths, probe_log.clone()).await?;
+    let engine = app::build_engine(&config, &paths).await?;
 
     if config.stats.persist {
         persist::load_stats(&paths.stats, &engine);
@@ -73,21 +70,6 @@ async fn main() -> anyhow::Result<()> {
     engine.log().set_sink(tx);
     persist::spawn_querylog_writer(store.clone(), rx);
 
-    // The always-wired sink lets telemetry be enabled without restarting.
-    let probe_store_path = if config.upstream_log.persist {
-        paths.upstream_log_db.to_string_lossy().into_owned()
-    } else {
-        ":memory:".to_string()
-    };
-    let probe_store = Arc::new(
-        probe_store::ProbeStore::open(&probe_store_path)
-            .await
-            .context("opening probe-log store")?,
-    );
-    let (ptx, prx) = tokio::sync::mpsc::channel(persist::PROBE_CHANNEL_CAP);
-    probe_log.set_sink(ptx);
-    persist::spawn_probe_writer(probe_store.clone(), prx);
-
     let config = Arc::new(tokio::sync::RwLock::new(config));
     let state = AppState {
         engine: engine.clone(),
@@ -95,15 +77,12 @@ async fn main() -> anyhow::Result<()> {
         paths: paths.clone(),
         sessions,
         store: store.clone(),
-        probe_log: probe_log.clone(),
-        probe_store: probe_store.clone(),
         update_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
 
     persist::spawn_stats_snapshotter(engine.clone(), paths.stats.clone(), config.clone());
     persist::spawn_cache_snapshotter(engine.clone(), paths.cache_snapshot.clone());
     persist::spawn_querylog_pruner(store.clone(), config.clone());
-    persist::spawn_probe_pruner(probe_store.clone(), config.clone());
 
     let dns_binds = config.read().await.server.dns_bind.clone();
     match bulwark_engine::server::spawn(engine.clone(), &dns_binds).await {
