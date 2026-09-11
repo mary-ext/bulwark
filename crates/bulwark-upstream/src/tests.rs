@@ -93,7 +93,6 @@ fn settings() -> PoolSettings {
     PoolSettings {
         query_timeout: Duration::from_millis(400),
         ewma_alpha: 0.5,
-        failure_threshold: 1,
         bootstrap: vec!["127.0.0.1:1".parse().unwrap()],
     }
 }
@@ -380,7 +379,7 @@ async fn recent_hard_failure_yields_leadership_then_reclaims_on_recovery() {
     b_up.set_routing_latency_for_test(17.0); // re-assert B clean; A stays 15ms
     assert!(
         leads(&pool, &b_up),
-        "an upstream on probation must not be held as leader over a clean peer"
+        "a down upstream must not be held as leader over a clean peer"
     );
     a_up.set_routing_latency_for_test(15.0); // clears consecutive_failures
     assert!(
@@ -550,7 +549,6 @@ fn live_settings() -> PoolSettings {
     PoolSettings {
         query_timeout: Duration::from_secs(8),
         ewma_alpha: 0.3,
-        failure_threshold: 2,
         bootstrap: vec![],
     }
 }

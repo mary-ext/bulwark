@@ -22,7 +22,8 @@ query logs.
   - A query goes to the **single fastest healthy upstream**, failing over
     **sequentially** — never fanned out to several upstreams at once.
   - Identical in-flight queries are **coalesced** (single-flight).
-  - Latency is tracked from real traffic plus a gentle background probe.
+  - Upstreams are ranked by a gentle background probe every ~5 minutes; a
+    failing upstream is rechecked with backoff instead of being hammered.
 - **Caching** — TTL-respecting positive & negative cache, configurable min/max
   TTL clamps, and optional **optimistic caching** (serve-stale with a single
   background refresh and a **configurable bound on staleness**).
