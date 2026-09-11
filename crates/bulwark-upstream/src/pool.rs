@@ -12,6 +12,7 @@ use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{DNSClass, Name, RecordType};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 
 use crate::bootstrap::{Bootstrap, SharedBootstrap};
 use crate::doh::DohTransport;
@@ -175,6 +176,8 @@ pub struct Upstream {
     pub name: String,
     transport: Box<dyn Transport>,
     health: Mutex<Health>,
+    /// Wakes the probe loop to apply an earlier deadline.
+    probe_wake: Notify,
 }
 
 impl Upstream {
@@ -204,13 +207,23 @@ impl Upstream {
         h.last_error = Some(err.to_string());
     }
 
-    /// Marks the upstream down and backs off its recovery probe.
+    /// Marks the upstream down and advances its recovery probe on the first failure.
+    /// Repeated live failures must not postpone recovery probes or increase backoff.
     fn record_live_failure(&self, err: &UpstreamError) {
-        let mut h = self.health.lock();
-        h.count_live_failure(err);
-        h.consecutive_failures += 1;
-        let backoff = retry_backoff(h.consecutive_failures);
-        h.schedule_probe(backoff);
+        let went_down = {
+            let mut h = self.health.lock();
+            h.count_live_failure(err);
+            let went_down = h.is_up();
+            if went_down {
+                h.consecutive_failures = 1;
+                let recheck = Instant::now() + jitter(retry_backoff(1));
+                h.next_probe_at = h.next_probe_at.map(|at| at.min(recheck));
+            }
+            went_down
+        };
+        if went_down {
+            self.probe_wake.notify_one();
+        }
     }
 
     fn record_probe_failure(&self, err: &UpstreamError) {
@@ -335,6 +348,7 @@ impl UpstreamPool {
                 name,
                 transport,
                 health: Mutex::new(Health::default()),
+                probe_wake: Notify::new(),
             }));
         }
         Ok(Self {
@@ -483,7 +497,12 @@ async fn probe_loop(up: Arc<Upstream>, timeout: Duration, alpha: f64) {
     let query = probe_query();
     loop {
         match up.probe_due_in(Instant::now()) {
-            Some(remaining) => tokio::time::sleep(remaining).await,
+            Some(remaining) => {
+                tokio::select! {
+                    _ = tokio::time::sleep(remaining) => {}
+                    _ = up.probe_wake.notified() => {}
+                }
+            }
             None => probe_once(&up, &query, timeout, alpha).await,
         }
     }
@@ -644,13 +663,17 @@ mod backoff_tests {
         assert!(retry_backoff(u32::MAX) <= DOWN_PROBE_MAX);
     }
 
+    fn max_jittered(delay: Duration) -> Duration {
+        delay.mul_f64(1.0 + JITTER)
+    }
+
     #[test]
     fn jitter_stays_within_bounds() {
         let base = Duration::from_secs(100);
         for _ in 0..1000 {
             let j = jitter(base);
             assert!(
-                j >= base.mul_f64(1.0 - JITTER) && j <= base.mul_f64(1.0 + JITTER),
+                j >= base.mul_f64(1.0 - JITTER) && j <= max_jittered(base),
                 "{j:?}"
             );
         }
@@ -661,6 +684,41 @@ mod backoff_tests {
         assert!(
             DOWN_PROBE_MAX < PROBE_WINDOW,
             "a down upstream must be retried sooner than a healthy one is resampled"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_failure_pulls_recovery_probe_forward() {
+        let entry = PoolEntry {
+            spec: "udp://127.0.0.1:1".into(),
+            name: None,
+        };
+        let pool = UpstreamPool::build(&[entry], PoolSettings::default())
+            .await
+            .unwrap();
+        let up = &pool.upstreams()[0];
+        up.record_probe_success(Duration::from_millis(10), 0.2);
+        assert!(up.probe_due_in(Instant::now()).unwrap() > DOWN_PROBE_MAX);
+
+        up.record_live_failure(&UpstreamError::Timeout);
+
+        let due = up.probe_due_in(Instant::now()).unwrap();
+        assert!(due <= max_jittered(DOWN_PROBE_BASE));
+        tokio::time::timeout(Duration::from_millis(100), up.probe_wake.notified())
+            .await
+            .expect("a sleeping probe loop is woken to reschedule");
+
+        up.record_live_failure(&UpstreamError::Timeout);
+
+        assert!(
+            up.probe_due_in(Instant::now()).unwrap() <= due,
+            "further live failures never defer the recovery probe"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), up.probe_wake.notified())
+                .await
+                .is_err(),
+            "and don't wake the probe loop"
         );
     }
 

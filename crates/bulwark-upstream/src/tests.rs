@@ -103,6 +103,7 @@ fn entry(addr: SocketAddr) -> PoolEntry {
         name: None,
     }
 }
+
 async fn pool_of(addrs: &[SocketAddr]) -> UpstreamPool {
     let entries: Vec<PoolEntry> = addrs.iter().copied().map(entry).collect();
     UpstreamPool::build(&entries, settings()).await.unwrap()
