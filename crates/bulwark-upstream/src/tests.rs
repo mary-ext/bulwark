@@ -14,7 +14,7 @@ use tokio::net::UdpSocket;
 
 use tokio::sync::mpsc::Receiver;
 
-use crate::pool::{PoolEntry, PoolSettings, Upstream, UpstreamPool};
+use crate::pool::{PoolEntry, PoolSettings, Upstream, UpstreamPool, UpstreamStat};
 use crate::probe_log::{ProbeEvent, ProbeLog, ProbeOutcome};
 use crate::spec::UpstreamSpec;
 use crate::transport::{decode, encode};
@@ -107,10 +107,20 @@ fn entry(addr: SocketAddr) -> PoolEntry {
         name: None,
     }
 }
+async fn pool_of(addrs: &[SocketAddr]) -> UpstreamPool {
+    let entries: Vec<PoolEntry> = addrs.iter().copied().map(entry).collect();
+    UpstreamPool::build(&entries, settings()).await.unwrap()
+}
+
+fn stat_for(pool: &UpstreamPool, addr: SocketAddr) -> UpstreamStat {
+    pool.stats()
+        .into_iter()
+        .find(|s| s.spec.contains(&addr.to_string()))
+        .unwrap()
+}
+
 async fn pool_with_probe_log(addr: SocketAddr) -> (UpstreamPool, Receiver<ProbeEvent>) {
-    let mut pool = UpstreamPool::build(&[entry(addr)], settings())
-        .await
-        .unwrap();
+    let mut pool = pool_of(&[addr]).await;
     let probe_log = Arc::new(ProbeLog::new(true));
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     probe_log.set_sink(tx);
@@ -121,9 +131,7 @@ async fn pool_with_probe_log(addr: SocketAddr) -> (UpstreamPool, Receiver<ProbeE
 #[tokio::test]
 async fn resolves_via_udp_and_restores_id() {
     let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
-    let pool = UpstreamPool::build(&[entry(mock.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[mock.addr]).await;
 
     let resp = pool.resolve(&make_query("example.com.")).await.unwrap();
     assert_eq!(resp.message.metadata.id, 0x4242);
@@ -250,15 +258,13 @@ async fn warm_shot_failure_leaves_liveness_alone() {
 #[tokio::test]
 async fn repeated_warm_shot_failures_never_mark_an_upstream_down() {
     let mock = spawn_mock(Behaviour::ColdShotOnly(Ipv4Addr::new(1, 2, 3, 4))).await;
-    let pool = UpstreamPool::build(&[entry(mock.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[mock.addr]).await;
 
     for _ in 0..3 {
         pool.probe_all().await;
     }
 
-    let stat = &pool.stats()[0];
+    let stat = stat_for(&pool, mock.addr);
     assert!(stat.up, "warm-shot failures alone never demote an upstream");
     assert!(
         stat.avg_rtt_ms.is_none(),
@@ -323,11 +329,7 @@ async fn udp_socket_idle_closes_then_redials() {
 #[tokio::test]
 async fn single_flight_coalesces_identical_queries() {
     let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(9, 9, 9, 9), 150)).await;
-    let pool = Arc::new(
-        UpstreamPool::build(&[entry(mock.addr)], settings())
-            .await
-            .unwrap(),
-    );
+    let pool = Arc::new(pool_of(&[mock.addr]).await);
 
     let mut handles = Vec::new();
     for _ in 0..16 {
@@ -346,9 +348,7 @@ async fn single_flight_coalesces_identical_queries() {
 async fn sequential_failover_to_healthy_upstream() {
     let dead = spawn_mock(Behaviour::Drop).await;
     let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(5, 5, 5, 5), 0)).await;
-    let pool = UpstreamPool::build(&[entry(dead.addr), entry(good.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[dead.addr, good.addr]).await;
 
     let resp = pool.resolve(&make_query("failover.test.")).await.unwrap();
     assert_eq!(resp.message.answers.len(), 1);
@@ -359,18 +359,11 @@ async fn sequential_failover_to_healthy_upstream() {
 async fn dead_from_start_upstream_is_demoted() {
     let dead = spawn_mock(Behaviour::Drop).await;
     let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(4, 4, 4, 4), 0)).await;
-    let pool = UpstreamPool::build(&[entry(dead.addr), entry(good.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[dead.addr, good.addr]).await;
     let r1 = pool.resolve(&make_query("a.test.")).await.unwrap();
     assert_eq!(r1.upstream, format!("udp://{}", good.addr));
-    let stats = pool.stats();
-    let dead_stat = stats
-        .iter()
-        .find(|s| s.spec.contains(&dead.addr.to_string()))
-        .unwrap();
     assert!(
-        !dead_stat.up,
+        !stat_for(&pool, dead.addr).up,
         "a dead-from-start upstream must be marked down"
     );
     let before = dead.received.load(Ordering::SeqCst);
@@ -387,9 +380,7 @@ async fn dead_from_start_upstream_is_demoted() {
 async fn prefers_fastest_upstream_after_probing() {
     let slow = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 1, 1, 1), 120)).await;
     let fast = spawn_mock(Behaviour::Answer(Ipv4Addr::new(2, 2, 2, 2), 0)).await;
-    let pool = UpstreamPool::build(&[entry(slow.addr), entry(fast.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[slow.addr, fast.addr]).await;
 
     pool.probe_all().await;
     let baseline_slow = slow.received.load(Ordering::SeqCst);
@@ -401,26 +392,17 @@ async fn prefers_fastest_upstream_after_probing() {
     assert_eq!(slow.received.load(Ordering::SeqCst), baseline_slow);
     assert_eq!(fast.received.load(Ordering::SeqCst), baseline_fast + 3);
 
-    let stats = pool.stats();
-    let fast_stat = stats
-        .iter()
-        .find(|s| s.spec.contains(&fast.addr.to_string()))
-        .unwrap();
-    assert!(fast_stat.avg_rtt_ms.unwrap() < 50.0);
+    assert!(stat_for(&pool, fast.addr).avg_rtt_ms.unwrap() < 50.0);
 }
 
 #[tokio::test]
 async fn known_leader_preferred_over_freshly_added_unknown() {
     let known = spawn_mock(Behaviour::Answer(Ipv4Addr::new(5, 5, 5, 5), 0)).await;
-    let old = UpstreamPool::build(&[entry(known.addr)], settings())
-        .await
-        .unwrap();
+    let old = pool_of(&[known.addr]).await;
     old.probe_all().await;
     let known_after_warmup = known.received.load(Ordering::SeqCst);
     let added = spawn_mock(Behaviour::Answer(Ipv4Addr::new(9, 9, 9, 9), 0)).await;
-    let new = UpstreamPool::build(&[entry(added.addr), entry(known.addr)], settings())
-        .await
-        .unwrap();
+    let new = pool_of(&[added.addr, known.addr]).await;
     new.adopt_health_from(&old);
 
     let resp = new.resolve(&make_query("live.test.")).await.unwrap();
@@ -444,9 +426,7 @@ async fn known_leader_preferred_over_freshly_added_unknown() {
 async fn leadership_is_sticky_within_the_switch_margin() {
     let a = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 1, 1, 1), 0)).await;
     let b = spawn_mock(Behaviour::Answer(Ipv4Addr::new(2, 2, 2, 2), 0)).await;
-    let pool = UpstreamPool::build(&[entry(a.addr), entry(b.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[a.addr, b.addr]).await;
     pool.probe_all().await;
     let a_up = pool.upstreams()[0].clone();
     let b_up = pool.upstreams()[1].clone();
@@ -478,9 +458,7 @@ async fn leadership_is_sticky_within_the_switch_margin() {
 async fn recent_hard_failure_yields_leadership_then_reclaims_on_recovery() {
     let a = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 1, 1, 1), 0)).await;
     let b = spawn_mock(Behaviour::Answer(Ipv4Addr::new(2, 2, 2, 2), 0)).await;
-    let pool = UpstreamPool::build(&[entry(a.addr), entry(b.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[a.addr, b.addr]).await;
     pool.probe_all().await;
     let a_up = pool.upstreams()[0].clone();
     let b_up = pool.upstreams()[1].clone();
@@ -519,9 +497,7 @@ async fn wait_for(mut cond: impl FnMut() -> bool, timeout: Duration) {
 #[tokio::test]
 async fn per_upstream_probe_fires_once_then_defers() {
     let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(8, 8, 8, 8), 0)).await;
-    let mut pool = UpstreamPool::build(&[entry(mock.addr)], settings())
-        .await
-        .unwrap();
+    let mut pool = pool_of(&[mock.addr]).await;
 
     assert_eq!(mock.received.load(Ordering::SeqCst), 0);
     pool.start_probing();
@@ -547,33 +523,21 @@ async fn per_upstream_probe_fires_once_then_defers() {
 #[tokio::test]
 async fn reload_carries_upstream_stats() {
     let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(6, 6, 6, 6), 0)).await;
-    let old = UpstreamPool::build(&[entry(mock.addr)], settings())
-        .await
-        .unwrap();
+    let old = pool_of(&[mock.addr]).await;
     old.resolve(&make_query("stats.test.")).await.unwrap();
-    let old_stat = old.stats().into_iter().next().unwrap();
-    assert_eq!(old_stat.total_queries, 1);
+    assert_eq!(stat_for(&old, mock.addr).total_queries, 1);
     let added = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
-    let new = UpstreamPool::build(&[entry(mock.addr), entry(added.addr)], settings())
-        .await
-        .unwrap();
+    let new = pool_of(&[mock.addr, added.addr]).await;
     new.adopt_health_from(&old);
 
-    let stats = new.stats();
-    let carried = stats
-        .iter()
-        .find(|s| s.spec.contains(&mock.addr.to_string()))
-        .unwrap();
     assert_eq!(
-        carried.total_queries, 1,
+        stat_for(&new, mock.addr).total_queries,
+        1,
         "an unchanged upstream keeps its stats across reload"
     );
-    let fresh = stats
-        .iter()
-        .find(|s| s.spec.contains(&added.addr.to_string()))
-        .unwrap();
     assert_eq!(
-        fresh.total_queries, 0,
+        stat_for(&new, added.addr).total_queries,
+        0,
         "a newly added upstream starts with blank stats"
     );
 }
@@ -581,9 +545,7 @@ async fn reload_carries_upstream_stats() {
 #[tokio::test]
 async fn reload_matches_upstreams_by_endpoint_not_spelling() {
     let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(3, 3, 3, 3), 0)).await;
-    let old = UpstreamPool::build(&[entry(mock.addr)], settings())
-        .await
-        .unwrap();
+    let old = pool_of(&[mock.addr]).await;
     old.resolve(&make_query("respell.test.")).await.unwrap();
 
     let bare = PoolEntry {
@@ -594,7 +556,7 @@ async fn reload_matches_upstreams_by_endpoint_not_spelling() {
     new.adopt_health_from(&old);
 
     assert_eq!(
-        new.stats().into_iter().next().unwrap().total_queries,
+        stat_for(&new, mock.addr).total_queries,
         1,
         "a re-spelled upstream is recognized as the same and keeps its stats"
     );
@@ -603,9 +565,7 @@ async fn reload_matches_upstreams_by_endpoint_not_spelling() {
 #[tokio::test]
 async fn probing_runs_regardless_of_live_traffic() {
     let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(7, 7, 7, 7), 0)).await;
-    let mut pool = UpstreamPool::build(&[entry(mock.addr)], settings())
-        .await
-        .unwrap();
+    let mut pool = pool_of(&[mock.addr]).await;
 
     pool.resolve(&make_query("fresh.test.")).await.unwrap();
     let after_query = mock.received.load(Ordering::SeqCst);
@@ -621,9 +581,7 @@ async fn probing_runs_regardless_of_live_traffic() {
 #[tokio::test]
 async fn all_upstreams_down_errors() {
     let dead = spawn_mock(Behaviour::Drop).await;
-    let pool = UpstreamPool::build(&[entry(dead.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[dead.addr]).await;
     let err = pool.resolve(&make_query("nope.test.")).await;
     assert!(err.is_err());
 }
@@ -632,20 +590,14 @@ async fn all_upstreams_down_errors() {
 async fn fails_over_past_a_fast_servfail() {
     let servfail = spawn_mock(Behaviour::Code(ResponseCode::ServFail)).await;
     let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(7, 7, 7, 7), 0)).await;
-    let pool = UpstreamPool::build(&[entry(servfail.addr), entry(good.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[servfail.addr, good.addr]).await;
 
     let resp = pool.resolve(&make_query("sf.test.")).await.unwrap();
     assert_eq!(resp.message.metadata.response_code, ResponseCode::NoError);
     assert_eq!(resp.message.answers.len(), 1);
     assert_eq!(resp.upstream, format!("udp://{}", good.addr));
     assert!(servfail.received.load(Ordering::SeqCst) >= 1);
-    let sf_stat = pool
-        .stats()
-        .into_iter()
-        .find(|s| s.spec.contains(&servfail.addr.to_string()))
-        .unwrap();
+    let sf_stat = stat_for(&pool, servfail.addr);
     assert!(sf_stat.up, "a SERVFAIL must not mark the upstream down");
     assert!(
         sf_stat.avg_rtt_ms.is_none(),
@@ -657,27 +609,21 @@ async fn fails_over_past_a_fast_servfail() {
 async fn refused_upstream_is_marked_down() {
     let refused = spawn_mock(Behaviour::Code(ResponseCode::Refused)).await;
     let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(8, 8, 8, 8), 0)).await;
-    let pool = UpstreamPool::build(&[entry(refused.addr), entry(good.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[refused.addr, good.addr]).await;
 
     let resp = pool.resolve(&make_query("ref.test.")).await.unwrap();
     assert_eq!(resp.upstream, format!("udp://{}", good.addr));
 
-    let stat = pool
-        .stats()
-        .into_iter()
-        .find(|s| s.spec.contains(&refused.addr.to_string()))
-        .unwrap();
-    assert!(!stat.up, "a REFUSED upstream must be marked down");
+    assert!(
+        !stat_for(&pool, refused.addr).up,
+        "a REFUSED upstream must be marked down"
+    );
 }
 
 #[tokio::test]
 async fn all_servfail_returns_the_servfail() {
     let servfail = spawn_mock(Behaviour::Code(ResponseCode::ServFail)).await;
-    let pool = UpstreamPool::build(&[entry(servfail.addr)], settings())
-        .await
-        .unwrap();
+    let pool = pool_of(&[servfail.addr]).await;
 
     let resp = pool.resolve(&make_query("allsf.test.")).await.unwrap();
     assert_eq!(resp.message.metadata.response_code, ResponseCode::ServFail);
