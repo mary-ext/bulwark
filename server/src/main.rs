@@ -15,8 +15,20 @@ use bulwark_config::Config;
 use bulwark_engine::querylog::QueryLog;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// threads that run the server. a home network keeps one of them busy at most, and the second keeps
+/// answering while a request to the web UI takes longer.
+const WORKER_THREADS: usize = 2;
+
+fn main() -> anyhow::Result<()> {
+	tokio::runtime::Builder::new_multi_thread()
+		.worker_threads(WORKER_THREADS)
+		.enable_all()
+		.build()
+		.context("starting the runtime")?
+		.block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
 	init_tracing();
 
 	let data_dir = std::env::var("BULWARK_DATA_DIR")

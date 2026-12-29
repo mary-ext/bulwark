@@ -24,6 +24,7 @@ use bulwark_upstream::spec::UpstreamSpec;
 use bulwark_wire::consts::TYPE_A;
 use bulwark_wire::text::parse_rtype;
 use serde::{Deserialize, Serialize};
+use tokio::task::spawn_blocking;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::app::{apply_config, write_list_text, AppState};
@@ -294,7 +295,10 @@ pub async fn setup(
 			"username required and password must be at least 6 characters".into(),
 		));
 	}
-	let hash = hash_password(&creds.password).map_err(internal)?;
+	let hash = spawn_blocking(move || hash_password(&creds.password))
+		.await
+		.map_err(internal)?
+		.map_err(internal)?;
 	let (mut cfg, _update) = state.begin_update().await;
 	cfg.auth.username = creds.username;
 	cfg.auth.password_hash = Some(hash);
@@ -320,15 +324,14 @@ pub async fn login(
 	headers: HeaderMap,
 	Json(creds): Json<Credentials>,
 ) -> ApiResult<Response> {
-	let cfg = state.config.read().await;
-	let ok = cfg.auth.username == creds.username
-		&& cfg
-			.auth
+	let auth = state.config.read().await.auth.clone();
+	let is_valid = spawn_blocking(move || {
+		let hash = auth
 			.password_hash
-			.as_ref()
-			.is_some_and(|h| verify_password(&creds.password, h));
-	drop(cfg);
-	if !ok {
+			.filter(|_| auth.username == creds.username);
+		hash.is_some_and(|hash| verify_password(&creds.password, &hash))
+	});
+	if !is_valid.await.map_err(internal)? {
 		return Err(ApiError::Unauthorized);
 	}
 	let cookie = session_cookie(&state.sessions.issue(), &headers);
