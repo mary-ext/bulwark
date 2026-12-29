@@ -68,7 +68,6 @@ fn reads_queries() {
 	] {
 		let wire = query("MixedCase.Example.", edns).to_vec().unwrap();
 		let q = Query::parse(&wire).unwrap();
-		assert_eq!(q.name(), "MixedCase.Example");
 		assert_eq!(q.key().name(), "mixedcase.example");
 		assert_eq!(q.key().rtype(), TYPE_A);
 		assert_eq!(q.key().flags().dnssec_ok, dnssec_ok);
@@ -343,7 +342,18 @@ fn never_panics_on_corrupt_input() {
 				.sum::<usize>();
 		}
 		if let Ok(q) = Query::parse(&corrupt) {
-			let _ = (q.name(), q.key().name(), q.key().to_query());
+			let _ = (q.key().name(), q.key().to_query());
 		}
 	}
+}
+
+#[test]
+fn types_that_look_like_letters_are_told_apart() {
+	// `A` and `a` in the low byte.
+	let [https, other] = [0x41, 0x61].map(|rtype| QueryKey::for_name("a.test", rtype).unwrap());
+	assert!(https.is_for(https.question()));
+	assert!(!https.is_for(other.question()));
+	let response = Synthesized::new(&other, RCODE_NOERROR).finish();
+	assert!(!answers(&https.to_query(), response.bytes()));
+	assert!(normalize(response.bytes(), &https).is_none());
 }

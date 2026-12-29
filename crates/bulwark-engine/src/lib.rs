@@ -416,7 +416,7 @@ impl Engine {
 	async fn forward(&self, state: &EngineState, key: &QueryKey) -> Answer {
 		match state.pool.resolve(key).await {
 			Ok(resolved) => {
-				self.cache.insert(key.clone(), resolved.response.clone());
+				self.cache.insert(key, resolved.response.clone());
 				Answer {
 					response: resolved.response,
 					ttl: None,
@@ -441,7 +441,7 @@ impl Engine {
 		cache.note_refresh_started();
 		tokio::spawn(async move {
 			match pool.resolve(&key).await {
-				Ok(resolved) => cache.insert(key, resolved.response),
+				Ok(resolved) => cache.insert(&key, resolved.response),
 				Err(_) => cache.note_refresh_failed(),
 			}
 		});

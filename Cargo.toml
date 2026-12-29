@@ -71,7 +71,6 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["a
 parking_lot = "0.13"
 arc-swap = "1"
 regex = "1"
-lru = "0.19"
 bytes = "1"
 rand = "0.10"
 idna = "1"

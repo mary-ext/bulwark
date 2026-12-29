@@ -1,10 +1,11 @@
 //! TTL-aware DNS response cache with optional serve-stale.
 
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bulwark_wire::query::{KeyFlags, QueryKey};
 use bulwark_wire::response::{cache_ttl, Response};
-use lru::LruCache;
 use parking_lot::Mutex;
 
 /// TTL (seconds) applied to records when serving a stale answer.
@@ -13,15 +14,101 @@ const STALE_SERVE_TTL: u32 = 1;
 // #region entries
 
 struct Entry {
+	/// hash of the key, which `flags` and the question in `response` make up.
+	hash: u64,
+	flags: KeyFlags,
 	response: Response,
 	stored_at: Instant,
 	/// effective (clamped) TTL in seconds.
 	ttl: u32,
+	/// whether the entry was used since it was last considered for eviction.
+	is_used: bool,
 }
 
 impl Entry {
 	fn age_secs(&self) -> u32 {
 		u32::try_from(self.stored_at.elapsed().as_secs()).unwrap_or(u32::MAX)
+	}
+}
+
+/// a bounded set of entries. when it is full, a new entry replaces the next one in line that was not
+/// used since its last turn, which approximates evicting the least recently used one.
+struct Entries {
+	slots: Vec<Entry>,
+	/// index into `slots` by hash.
+	index: HashMap<u64, usize>,
+	/// slot to consider next for eviction.
+	hand: usize,
+	/// maximum entries, which is at least one.
+	capacity: usize,
+	hasher: RandomState,
+}
+
+impl Entries {
+	fn new(capacity: usize) -> Self {
+		Self {
+			slots: Vec::new(),
+			index: HashMap::new(),
+			hand: 0,
+			capacity: capacity.max(1),
+			hasher: RandomState::new(),
+		}
+	}
+
+	fn get(&mut self, key: &QueryKey) -> Option<&mut Entry> {
+		let index = *self.index.get(&self.hasher.hash_one(key))?;
+		let entry = &mut self.slots[index];
+		let is_same = entry.flags == key.flags() && key.is_for(entry.response.message().question());
+		is_same.then_some(entry)
+	}
+
+	fn put(&mut self, key: &QueryKey, response: Response, stored_at: Instant, ttl: u32) {
+		let hash = self.hasher.hash_one(key);
+		let entry = Entry {
+			hash,
+			flags: key.flags(),
+			response,
+			stored_at,
+			ttl,
+			is_used: false,
+		};
+		if let Some(&index) = self.index.get(&hash) {
+			self.slots[index] = entry;
+		} else if self.slots.len() < self.capacity {
+			self.index.insert(hash, self.slots.len());
+			self.slots.push(entry);
+		} else {
+			let index = self.next_evicted();
+			self.index.remove(&self.slots[index].hash);
+			self.index.insert(hash, index);
+			self.slots[index] = entry;
+		}
+	}
+
+	/// the slot whose entry should make room for another one.
+	fn next_evicted(&mut self) -> usize {
+		loop {
+			let index = self.hand % self.slots.len();
+			self.hand = index + 1;
+			if !std::mem::take(&mut self.slots[index].is_used) {
+				return index;
+			}
+		}
+	}
+
+	/// changes the capacity, dropping entries that exceed it.
+	fn resize(&mut self, capacity: usize) {
+		self.capacity = capacity.max(1);
+		if self.slots.len() > self.capacity {
+			self.slots.truncate(self.capacity);
+			self.slots.shrink_to_fit();
+			self.index = self.slots.iter().map(|entry| entry.hash).zip(0..).collect();
+		}
+	}
+
+	fn clear(&mut self) {
+		self.slots = Vec::new();
+		self.index = HashMap::new();
 	}
 }
 
@@ -66,10 +153,6 @@ pub struct CacheSettings {
 }
 
 impl CacheSettings {
-	fn capacity(&self) -> std::num::NonZeroUsize {
-		std::num::NonZeroUsize::new(self.capacity).unwrap_or(std::num::NonZeroUsize::MIN)
-	}
-
 	/// clamps a TTL, returning `None` if nothing is left of it.
 	fn clamp_ttl(&self, ttl: u32) -> Option<u32> {
 		let max = if self.max_ttl == 0 {
@@ -113,7 +196,7 @@ pub struct CacheCounters {
 }
 
 struct State {
-	entries: LruCache<QueryKey, Entry>,
+	entries: Entries,
 	settings: CacheSettings,
 	counters: CacheCounters,
 }
@@ -129,7 +212,7 @@ impl DnsCache {
 	pub fn new(settings: CacheSettings) -> Self {
 		Self {
 			state: Mutex::new(State {
-				entries: LruCache::sparse(settings.capacity()),
+				entries: Entries::new(settings.capacity),
 				settings,
 				counters: CacheCounters::default(),
 			}),
@@ -140,7 +223,7 @@ impl DnsCache {
 	/// cache if it is disabled.
 	pub fn reconfigure(&self, settings: CacheSettings) {
 		let mut state = self.state.lock();
-		state.entries.resize(settings.capacity());
+		state.entries.resize(settings.capacity);
 		if !settings.enabled {
 			state.entries.clear();
 		}
@@ -154,7 +237,7 @@ impl DnsCache {
 
 	/// number of entries.
 	pub fn len(&self) -> usize {
-		self.state.lock().entries.len()
+		self.state.lock().entries.slots.len()
 	}
 
 	/// whether the cache holds no entries.
@@ -187,7 +270,7 @@ impl DnsCache {
 		self.seed_counters(CacheCounters::default());
 	}
 
-	/// looks up a response, dropping it if it has become too old to serve.
+	/// looks up a response that is not too old to serve.
 	pub fn get(&self, key: &QueryKey) -> Option<CacheHit> {
 		let mut state = self.state.lock();
 		let state = &mut *state;
@@ -205,10 +288,10 @@ impl DnsCache {
 			state.counters.stale_hits += 1;
 			(STALE_SERVE_TTL, HitFreshness::Stale)
 		} else {
-			state.entries.pop(key);
 			state.counters.misses += 1;
 			return None;
 		};
+		entry.is_used = true;
 		state.counters.hits += 1;
 		Some(CacheHit {
 			response: entry.response.clone(),
@@ -218,7 +301,7 @@ impl DnsCache {
 	}
 
 	/// stores a response, unless it must not be cached.
-	pub fn insert(&self, key: QueryKey, response: Response) {
+	pub fn insert(&self, key: &QueryKey, response: Response) {
 		let Some(ttl) = cache_ttl(&response.message()) else {
 			return;
 		};
@@ -229,12 +312,7 @@ impl DnsCache {
 		let Some(ttl) = state.settings.clamp_ttl(ttl) else {
 			return;
 		};
-		let entry = Entry {
-			response,
-			stored_at: Instant::now(),
-			ttl,
-		};
-		state.entries.put(key, entry);
+		state.entries.put(key, response, Instant::now(), ttl);
 	}
 }
 
@@ -245,9 +323,6 @@ impl DnsCache {
 /// snapshot format marker. change the suffix on format changes.
 const SNAPSHOT_MAGIC: &[u8; 8] = b"BLWKCSN3";
 
-const FLAG_DNSSEC_OK: u8 = 0b01;
-const FLAG_CHECKING_DISABLED: u8 = 0b10;
-
 fn unix_secs() -> u64 {
 	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
@@ -255,14 +330,9 @@ fn unix_secs() -> u64 {
 		.unwrap_or(0)
 }
 
-/// splits an array off the front of a slice.
-fn take<const N: usize>(data: &[u8]) -> Option<([u8; N], &[u8])> {
-	data.split_first_chunk().map(|(head, rest)| (*head, rest))
-}
-
 /// a stored entry as read from a snapshot.
 struct SnapshotRecord<'a> {
-	flags: u8,
+	flags: KeyFlags,
 	age: u32,
 	ttl: u32,
 	response: &'a [u8],
@@ -270,27 +340,27 @@ struct SnapshotRecord<'a> {
 
 /// reads one record, also returning the data after it.
 fn read_record(data: &[u8]) -> Option<(SnapshotRecord<'_>, &[u8])> {
-	let ([flags], data) = take(data)?;
-	let (age, data) = take(data)?;
-	let (ttl, data) = take(data)?;
-	let (len, data) = take(data)?;
-	let (response, data) = data.split_at_checked(usize::from(u16::from_le_bytes(len)))?;
+	let ([flags], data) = data.split_first_chunk()?;
+	let (age, data) = data.split_first_chunk()?;
+	let (ttl, data) = data.split_first_chunk()?;
+	let (len, data) = data.split_first_chunk()?;
+	let (response, data) = data.split_at_checked(usize::from(u16::from_le_bytes(*len)))?;
 	let record = SnapshotRecord {
-		flags,
-		age: u32::from_le_bytes(age),
-		ttl: u32::from_le_bytes(ttl),
+		flags: KeyFlags::from_bits(*flags),
+		age: u32::from_le_bytes(*age),
+		ttl: u32::from_le_bytes(*ttl),
 		response,
 	};
 	Some((record, data))
 }
 
 impl DnsCache {
-	/// serializes live entries for restart persistence, least recently used first.
+	/// serializes live entries for restart persistence.
 	pub fn export_snapshot(&self) -> Vec<u8> {
 		let mut out = SNAPSHOT_MAGIC.to_vec();
 		out.extend(unix_secs().to_le_bytes());
 		let state = self.state.lock();
-		for (key, entry) in state.entries.iter().rev() {
+		for entry in &state.entries.slots {
 			let age = entry.age_secs();
 			let is_dead = age >= entry.ttl.saturating_add(state.settings.stale_max_age);
 			let Some(len) = u16::try_from(entry.response.bytes().len())
@@ -299,14 +369,7 @@ impl DnsCache {
 			else {
 				continue;
 			};
-			let mut flags = 0;
-			if key.flags().dnssec_ok {
-				flags |= FLAG_DNSSEC_OK;
-			}
-			if key.flags().checking_disabled {
-				flags |= FLAG_CHECKING_DISABLED;
-			}
-			out.push(flags);
+			out.push(entry.flags.bits());
 			out.extend(age.to_le_bytes());
 			out.extend(entry.ttl.to_le_bytes());
 			out.extend(len.to_le_bytes());
@@ -321,10 +384,10 @@ impl DnsCache {
 		let Some(data) = data.strip_prefix(SNAPSHOT_MAGIC) else {
 			return 0;
 		};
-		let Some((taken_at, mut data)) = take(data) else {
+		let Some((taken_at, mut data)) = data.split_first_chunk() else {
 			return 0;
 		};
-		let elapsed = unix_secs().saturating_sub(u64::from_le_bytes(taken_at));
+		let elapsed = unix_secs().saturating_sub(u64::from_le_bytes(*taken_at));
 		let mut state = self.state.lock();
 		if !state.settings.enabled {
 			return 0;
@@ -342,17 +405,8 @@ impl DnsCache {
 			let Some(stored_at) = stored_at.filter(|_| is_live) else {
 				continue;
 			};
-			let flags = KeyFlags {
-				dnssec_ok: record.flags & FLAG_DNSSEC_OK != 0,
-				checking_disabled: record.flags & FLAG_CHECKING_DISABLED != 0,
-			};
-			let key = QueryKey::new(response.message().question(), flags);
-			let entry = Entry {
-				response,
-				stored_at,
-				ttl: record.ttl,
-			};
-			state.entries.put(key, entry);
+			let key = QueryKey::new(response.message().question(), record.flags);
+			state.entries.put(&key, response, stored_at, record.ttl);
 			restored += 1;
 		}
 		restored
@@ -394,14 +448,14 @@ mod tests {
 
 	fn age_by(cache: &DnsCache, name: &str, secs: u64) {
 		let mut state = cache.state.lock();
-		let entry = state.entries.get_mut(&key(name)).unwrap();
+		let entry = state.entries.get(&key(name)).unwrap();
 		entry.stored_at = Instant::now() - Duration::from_secs(secs);
 	}
 
 	#[test]
 	fn remaining_ttl_decreases() {
 		let cache = cache_with(CacheSettings::default());
-		cache.insert(key("a.com"), answer("a.com", 100));
+		cache.insert(&key("a.com"), answer("a.com", 100));
 		age_by(&cache, "a.com", 40);
 		let hit = cache.get(&key("a.com")).unwrap();
 		assert_eq!(hit.freshness, HitFreshness::Fresh);
@@ -419,7 +473,7 @@ mod tests {
 			..Default::default()
 		});
 		for (name, ttl, expected) in [("low.com", 0, 60), ("high.com", 100_000, 100)] {
-			cache.insert(key(name), answer(name, ttl));
+			cache.insert(&key(name), answer(name, ttl));
 			assert_eq!(cache.get(&key(name)).unwrap().ttl, expected);
 		}
 	}
@@ -428,45 +482,80 @@ mod tests {
 	fn caches_only_what_it_may() {
 		let cache = cache_with(CacheSettings::default());
 		let empty = |rcode| Synthesized::new(&key("a.com"), rcode).finish();
-		cache.insert(key("a.com"), empty(RCODE_SERVFAIL));
-		cache.insert(key("a.com"), answer("a.com", 0));
+		cache.insert(&key("a.com"), empty(RCODE_SERVFAIL));
+		cache.insert(&key("a.com"), answer("a.com", 0));
 		assert!(cache.get(&key("a.com")).is_none());
-		cache.insert(key("a.com"), empty(RCODE_NXDOMAIN));
+		cache.insert(&key("a.com"), empty(RCODE_NXDOMAIN));
 		assert!(cache.get(&key("a.com")).is_some());
 	}
 
 	#[test]
 	fn reconfigure_disables_and_clears() {
 		let cache = cache_with(CacheSettings::default());
-		cache.insert(key("a.com"), answer("a.com", 100));
+		cache.insert(&key("a.com"), answer("a.com", 100));
 		assert_eq!(cache.len(), 1);
 		cache.reconfigure(CacheSettings {
 			enabled: false,
 			..Default::default()
 		});
 		assert!(cache.is_empty());
-		cache.insert(key("a.com"), answer("a.com", 100));
+		cache.insert(&key("a.com"), answer("a.com", 100));
 		assert!(cache.get(&key("a.com")).is_none());
 	}
 
 	#[test]
-	fn evicts_the_least_recently_used() {
+	fn evicts_unused_entries_first() {
 		let cache = DnsCache::new(CacheSettings {
 			capacity: 2,
 			..Default::default()
 		});
-		cache.insert(key("a.com"), answer("a.com", 100));
-		cache.insert(key("b.com"), answer("b.com", 100));
+		cache.insert(&key("a.com"), answer("a.com", 100));
+		cache.insert(&key("b.com"), answer("b.com", 100));
 		cache.get(&key("a.com")).unwrap();
-		cache.insert(key("c.com"), answer("c.com", 100));
+		cache.insert(&key("c.com"), answer("c.com", 100));
 		assert!(cache.get(&key("a.com")).is_some());
 		assert!(cache.get(&key("b.com")).is_none());
 	}
 
 	#[test]
+	fn keeps_its_bounds_when_entries_come_and_go() {
+		let settings = |capacity| CacheSettings {
+			capacity,
+			..Default::default()
+		};
+		let cache = DnsCache::new(settings(50));
+		for i in 0..1000 {
+			let name = format!("n{i}.com");
+			cache.insert(&key(&name), answer(&name, 100));
+			assert!(cache.get(&key(&name)).is_some(), "the newest is kept");
+			cache.insert(&key("n0.com"), answer("n0.com", 100));
+		}
+		assert_eq!(cache.len(), 50);
+		cache.reconfigure(settings(10));
+		assert_eq!(cache.len(), 10);
+		let entries = &cache.state.lock().entries;
+		assert_eq!(entries.index.len(), 10);
+		for (hash, index) in &entries.index {
+			assert_eq!(entries.slots[*index].hash, *hash);
+		}
+	}
+
+	#[test]
+	fn keys_differing_only_in_flags_are_kept_apart() {
+		let cache = cache_with(CacheSettings::default());
+		cache.insert(&key("a.com"), answer("a.com", 100));
+		let flags = KeyFlags {
+			dnssec_ok: true,
+			..Default::default()
+		};
+		let flagged = QueryKey::new(key("a.com").question(), flags);
+		assert!(cache.get(&flagged).is_none());
+	}
+
+	#[test]
 	fn serves_stale_within_the_window() {
 		let cache = stale_cache(3600);
-		cache.insert(key("a.com"), answer("a.com", 1));
+		cache.insert(&key("a.com"), answer("a.com", 1));
 		age_by(&cache, "a.com", 10);
 		let hit = cache.get(&key("a.com")).unwrap();
 		assert_eq!(hit.freshness, HitFreshness::Stale);
@@ -488,9 +577,9 @@ mod tests {
 				checking_disabled: true,
 			},
 		);
-		cache.insert(flagged.clone(), answer("flags.com", 100));
+		cache.insert(&flagged, answer("flags.com", 100));
 		for name in ["fresh.com", "stale.com", "dead.com"] {
-			cache.insert(key(name), answer(name, 100));
+			cache.insert(&key(name), answer(name, 100));
 		}
 		age_by(&cache, "stale.com", 200);
 		age_by(&cache, "dead.com", 7200);
@@ -511,7 +600,7 @@ mod tests {
 	fn snapshot_import_survives_corruption() {
 		let cache = cache_with(CacheSettings::default());
 		for name in ["a.com", "b.com"] {
-			cache.insert(key(name), answer(name, 100));
+			cache.insert(&key(name), answer(name, 100));
 		}
 		let blob = cache.export_snapshot();
 		let import = |data: &[u8]| cache_with(CacheSettings::default()).import_snapshot(data);

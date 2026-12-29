@@ -23,9 +23,17 @@ pub fn answers(query: &[u8], response: &[u8]) -> bool {
 
 /// whether a message is a response to a question.
 fn matches_question(message: &Message<'_>, question: &[u8]) -> bool {
-	let same_question = message.question().eq_ignore_ascii_case(question);
+	let same_question = is_same_question(message.question(), question);
 	let bare_error = message.question().is_empty() && message.rcode() != RCODE_NOERROR;
 	message.is_response() && (same_question || bare_error)
+}
+
+/// compares encoded questions, ignoring the case of names.
+pub(crate) fn is_same_question(a: &[u8], b: &[u8]) -> bool {
+	// the type and class at the end must not be mistaken for letters.
+	let split = |question: &[u8]| question.len().saturating_sub(4);
+	let ((a_name, a_type), (b_name, b_type)) = (a.split_at(split(a)), b.split_at(split(b)));
+	a_type == b_type && a_name.eq_ignore_ascii_case(b_name)
 }
 
 /// a well-formed answer to a [`QueryKey`], cheap to clone.

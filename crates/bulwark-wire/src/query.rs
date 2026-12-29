@@ -5,7 +5,7 @@ use crate::consts::{
 };
 use crate::message::Message;
 use crate::name;
-use crate::response::Response;
+use crate::response::{is_same_question, Response};
 
 /// UDP payload size offered to clients and upstreams, which avoids IP fragmentation.
 pub const UDP_PAYLOAD: u16 = 1232;
@@ -22,7 +22,7 @@ const MAX_UDP_REPLY: usize = 4096;
 /// everything about a query that can change its answer. names are compared case-insensitively.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QueryKey {
-	/// the encoded question in lowercase, then a byte with the [`DO`] and [`CD`] bits.
+	/// the encoded question in lowercase, then [`KeyFlags::bits`].
 	bytes: Box<[u8]>,
 }
 
@@ -34,14 +34,7 @@ impl QueryKey {
 		// label lengths are below the letters, but the type and class may not be.
 		let name_len = question.len().saturating_sub(4);
 		bytes[..name_len].make_ascii_lowercase();
-		let mut flag_bits = 0;
-		if flags.dnssec_ok {
-			flag_bits |= DO;
-		}
-		if flags.checking_disabled {
-			flag_bits |= CD;
-		}
-		bytes.push(flag_bits);
+		bytes.push(flags.bits());
 		Self {
 			bytes: bytes.into(),
 		}
@@ -53,6 +46,11 @@ impl QueryKey {
 		question.extend(rtype.to_be_bytes());
 		question.extend(CLASS_IN.to_be_bytes());
 		Some(Self::new(&question, KeyFlags::default()))
+	}
+
+	/// whether an encoded question is the one that this key was made from, ignoring the name's case.
+	pub fn is_for(&self, question: &[u8]) -> bool {
+		is_same_question(self.question(), question)
 	}
 
 	/// the encoded question, in lowercase.
@@ -76,11 +74,7 @@ impl QueryKey {
 
 	/// flags that change the answer.
 	pub fn flags(&self) -> KeyFlags {
-		let bits = self.bytes.last().copied().unwrap_or_default();
-		KeyFlags {
-			dnssec_ok: bits & DO != 0,
-			checking_disabled: bits & CD != 0,
-		}
+		KeyFlags::from_bits(self.bytes.last().copied().unwrap_or_default())
 	}
 
 	/// encodes a recursive query for this key with a transaction id of zero.
@@ -113,6 +107,31 @@ pub struct KeyFlags {
 	pub dnssec_ok: bool,
 	/// header checking-disabled bit: unvalidated data is acceptable.
 	pub checking_disabled: bool,
+}
+
+impl KeyFlags {
+	const DNSSEC_OK: u8 = 0b01;
+	const CHECKING_DISABLED: u8 = 0b10;
+
+	/// packs the flags into a byte, for storing them.
+	pub fn bits(self) -> u8 {
+		let mut bits = 0;
+		if self.dnssec_ok {
+			bits |= Self::DNSSEC_OK;
+		}
+		if self.checking_disabled {
+			bits |= Self::CHECKING_DISABLED;
+		}
+		bits
+	}
+
+	/// reads flags packed by [`bits`](Self::bits).
+	pub fn from_bits(bits: u8) -> Self {
+		Self {
+			dnssec_ok: bits & Self::DNSSEC_OK != 0,
+			checking_disabled: bits & Self::CHECKING_DISABLED != 0,
+		}
+	}
 }
 
 /// length of [`opt_record`].
@@ -197,11 +216,6 @@ impl<'a> Query<'a> {
 	/// identity of the query's answer.
 	pub fn key(&self) -> QueryKey {
 		QueryKey::new(self.message.question(), self.flags)
-	}
-
-	/// the queried name in its original case, without the trailing dot.
-	pub fn name(&self) -> String {
-		name::to_text(self.message.question(), 0).unwrap_or_default()
 	}
 
 	/// turns a response to this query's key into a reply for the client. `ttl` replaces the TTL of every
