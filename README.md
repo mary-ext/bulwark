@@ -30,7 +30,7 @@ and query logs.
   per-upstream response times, processing-time histogram, and an hourly time series. browse and
   search the **query log**.
 - **persistence** — query log and statistics are persisted to disk with **independent, configurable
-  retention**.
+  retention**. without persistence, the latest part of the query log is kept in memory.
 
 ## architecture
 
