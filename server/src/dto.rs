@@ -3,10 +3,13 @@
 use std::collections::HashMap;
 
 use bulwark_engine::cache::CacheCounters;
-use bulwark_engine::querylog::{QueryAction, QueryLogEntry};
+use bulwark_engine::clients::ClientMatcher;
+use bulwark_engine::querylog::{QueryAction, StoredEntry};
 use bulwark_engine::stats::{LatencyPercentiles, SeriesPoint, StatsSummary, TopEntry};
 use bulwark_upstream::pool::UpstreamStat;
 use bulwark_upstream::spec::TransportKind;
+use bulwark_wire::query::{KeyFlags, QueryKey};
+use bulwark_wire::text::{describe_answers, rcode_label, rtype_label};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -154,6 +157,22 @@ impl StatsResponse {
 	}
 }
 
+/// outcome of a query.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ActionDto {
+	/// resolved via an upstream.
+	Forwarded,
+	/// served from cache.
+	Cached,
+	/// blocked by a filtering rule.
+	Blocked,
+	/// rewritten by a rule.
+	Rewritten,
+	/// answered with an error because no upstream did better.
+	Error,
+}
+
 /// flattened query-log entry for the API.
 #[derive(Serialize, ToSchema)]
 pub struct LogEntryView {
@@ -165,12 +184,12 @@ pub struct LogEntryView {
 	pub client_ip: String,
 	/// current display name of the client, if configured.
 	pub client_name: Option<String>,
-	/// queried name in its wire case.
+	/// queried name in lowercase.
 	pub question: String,
 	/// record type label.
 	pub qtype: String,
-	/// one of `forwarded`, `cached`, `blocked`, `rewritten`, or `error`.
-	pub action: String,
+	/// outcome.
+	pub action: ActionDto,
 	/// upstream that answered (forwarded queries only).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub upstream: Option<String>,
@@ -186,49 +205,53 @@ pub struct LogEntryView {
 	/// true if an `@@` exception allowed an otherwise-blocked query.
 	pub allowlisted: bool,
 	/// response code label.
-	pub rcode: String,
+	pub rcode: &'static str,
 	/// short summary of answer records (e.g. `["A 1.2.3.4"]`).
 	pub answers: Vec<String>,
 	/// whole-query processing time in milliseconds.
 	pub elapsed_ms: f64,
 }
 
-/// current display names for the ids stored in a query-log entry.
-pub struct LogEntryNames {
-	/// name of the client, if configured.
-	pub client: Option<String>,
-	/// name of the matching filter list, if it still exists.
-	pub list: Option<String>,
-}
-
 impl LogEntryView {
-	/// builds a row from a stored entry and its current display names.
-	pub fn new(e: QueryLogEntry, names: LogEntryNames) -> Self {
-		let (action, upstream, rule, list_id) = match e.action {
-			QueryAction::Forwarded { upstream } => ("forwarded", Some(upstream), None, None),
-			QueryAction::Cached => ("cached", None, None, None),
-			QueryAction::Blocked { rule, list_id } => ("blocked", None, Some(rule), Some(list_id)),
-			QueryAction::Rewritten { rule, list_id } => {
-				("rewritten", None, Some(rule), Some(list_id))
+	/// builds a row from a stored entry, with the current names of its client and filter list.
+	pub fn new(
+		stored: StoredEntry,
+		clients: &ClientMatcher,
+		list_names: &HashMap<u32, String>,
+	) -> Self {
+		let StoredEntry { id, entry } = stored;
+		let (action, upstream, rule, list_id) = match entry.action {
+			QueryAction::Forwarded { upstream } => {
+				(ActionDto::Forwarded, Some(upstream.to_string()), None, None)
 			}
-			QueryAction::Error => ("error", None, None, None),
+			QueryAction::Cached => (ActionDto::Cached, None, None, None),
+			QueryAction::Blocked { rule, list_id } => {
+				(ActionDto::Blocked, None, Some(rule), Some(list_id))
+			}
+			QueryAction::Rewritten { rule, list_id } => {
+				(ActionDto::Rewritten, None, Some(rule), Some(list_id))
+			}
+			QueryAction::Error => (ActionDto::Error, None, None, None),
 		};
+		let message = entry.response.message();
+		let key = QueryKey::new(message.question(), KeyFlags::default());
+		let ip = entry.client_ip;
 		Self {
-			id: e.id,
-			time_ms: e.time_ms,
-			client_ip: e.client_ip,
-			client_name: names.client,
-			question: e.question,
-			qtype: e.qtype.into_owned(),
-			action: action.to_string(),
+			id,
+			time_ms: entry.time_ms,
+			client_ip: ip.map(|ip| ip.to_string()).unwrap_or_default(),
+			client_name: ip.and_then(|ip| clients.name_for(ip)).map(str::to_string),
+			question: key.name(),
+			qtype: rtype_label(key.rtype()).into_owned(),
+			action,
 			upstream,
 			rule,
+			list_name: list_id.and_then(|id| list_names.get(&id).cloned()),
 			list_id,
-			list_name: names.list,
-			allowlisted: e.allowlisted,
-			rcode: e.rcode.into_owned(),
-			answers: e.answers,
-			elapsed_ms: e.elapsed_ms,
+			allowlisted: entry.allowlisted,
+			rcode: rcode_label(message.rcode()),
+			answers: describe_answers(&message),
+			elapsed_ms: entry.elapsed.as_secs_f64() * 1000.0,
 		}
 	}
 }
@@ -236,10 +259,14 @@ impl LogEntryView {
 /// a page of query-log entries.
 #[derive(Serialize, ToSchema)]
 pub struct QueryLogResponse {
-	/// entries on this page, newest first.
+	/// matching entries, newest first.
 	pub entries: Vec<LogEntryView>,
-	/// total entries matching the filter (across all pages), for pagination.
-	pub total: usize,
+	/// `after` for continuing with newer entries. absent if there are no entries in the range, matching
+	/// or not.
+	pub newest: Option<u64>,
+	/// `before` for continuing with older entries, if there may be more. set even if the page is not
+	/// full when looking for matches takes long.
+	pub next: Option<u64>,
 }
 
 /// the wire protocol used to reach an upstream.

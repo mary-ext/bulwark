@@ -27,16 +27,6 @@ pub struct ResolvedClient {
 	pub filtering_enabled: bool,
 }
 
-impl ResolvedClient {
-	/// returns the configured name or IP address.
-	pub fn label(&self) -> String {
-		match &self.name {
-			Some(name) => name.to_string(),
-			None => self.ip.to_string(),
-		}
-	}
-}
-
 /// matches source IPs to client configuration.
 #[derive(Default)]
 pub struct ClientMatcher {
@@ -116,13 +106,6 @@ impl ClientMatcher {
 		}
 	}
 
-	/// whether a configured name contains `needle`, which must be lowercase.
-	pub fn has_name_containing(&self, needle: &str) -> bool {
-		self.entries
-			.iter()
-			.any(|e| e.name.to_ascii_lowercase().contains(needle))
-	}
-
 	/// returns the configured name for an IP.
 	pub fn name_for(&self, ip: IpAddr) -> Option<&str> {
 		self.best_match(ip).map(|e| e.name.as_ref())
@@ -188,6 +171,6 @@ mod tests {
 		let m = ClientMatcher::default();
 		let c = m.identify("1.2.3.4".parse().unwrap());
 		assert!(c.filtering_enabled);
-		assert_eq!(c.label(), "1.2.3.4");
+		assert_eq!(c.name, None);
 	}
 }

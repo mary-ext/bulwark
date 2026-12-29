@@ -84,8 +84,6 @@ base64 = "0.23"
 # stateless session signing.
 hmac = "0.13"
 sha2 = "0.11"
-# SQLite-compatible storage without its bundled allocator or FTS.
-turso = { version = "0.8", default-features = false }
 
 [profile.release]
 opt-level = 3

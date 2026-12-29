@@ -9,7 +9,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bulwark_config::{BlockingMode, ClientConfig};
 use bulwark_engine::block::BlockSettings;
@@ -72,7 +72,7 @@ fn build_filter() -> FilterEngine {
 	engine
 }
 
-/// builds an engine whose query log goes to a drained channel.
+/// builds an engine whose query log is kept in memory.
 fn build_engine(filter: Arc<FilterEngine>, upstream: SocketAddr, observed: bool) -> Arc<Engine> {
 	let entry = PoolEntry {
 		spec: format!("udp://{upstream}"),
@@ -100,7 +100,7 @@ fn build_engine(filter: Arc<FilterEngine>, upstream: SocketAddr, observed: bool)
 	let engine = Engine::new(
 		state,
 		Arc::new(DnsCache::new(CacheSettings::default())),
-		Arc::new(QueryLog::new(QueryLogSettings {
+		Arc::new(QueryLog::in_memory(QueryLogSettings {
 			enabled: observed,
 			..Default::default()
 		})),
@@ -109,9 +109,13 @@ fn build_engine(filter: Arc<FilterEngine>, upstream: SocketAddr, observed: bool)
 			..Default::default()
 		})),
 	);
-	let (tx, mut rx) = tokio::sync::mpsc::channel(512);
-	engine.log().set_sink(tx);
-	tokio::spawn(async move { while rx.recv().await.is_some() {} });
+	let writer = engine.clone();
+	tokio::spawn(async move {
+		loop {
+			writer.log().wait_for_batch(Duration::from_secs(1)).await;
+			writer.log().flush().unwrap();
+		}
+	});
 	engine
 }
 

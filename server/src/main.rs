@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bulwark::app::{self, AppState, Paths};
-use bulwark::{api, assets, auth, persist, store};
+use bulwark::{api, assets, auth, persist};
 use bulwark_config::Config;
+use bulwark_engine::querylog::QueryLog;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 #[tokio::main]
@@ -54,19 +55,10 @@ async fn main() -> anyhow::Result<()> {
 
 	persist::load_cache(&paths.cache_snapshot, &engine);
 
-	let store_path = if config.query_log.persist {
-		paths.querylog_db.to_string_lossy().into_owned()
-	} else {
-		":memory:".to_string()
-	};
-	let store = Arc::new(
-		store::QueryStore::open(&store_path)
-			.await
-			.context("opening query-log store")?,
-	);
-	let (tx, rx) = tokio::sync::mpsc::channel(persist::QUERYLOG_CHANNEL_CAP);
-	engine.log().set_sink(tx);
-	let log_writer = persist::QueryLogWriter::spawn(store.clone(), rx);
+	let old_log = paths.data_dir.join("querylog.db");
+	if old_log.exists() {
+		tracing::info!(path = %old_log.display(), "no longer used; the query log starts anew");
+	}
 
 	let config = Arc::new(tokio::sync::RwLock::new(config));
 	let state = AppState {
@@ -74,15 +66,14 @@ async fn main() -> anyhow::Result<()> {
 		config: config.clone(),
 		paths: paths.clone(),
 		sessions,
-		store: store.clone(),
-		log_writer: log_writer.clone(),
 		filter_sources: Arc::new(tokio::sync::Mutex::new(filter_sources)),
 		update_lock: Arc::new(tokio::sync::Mutex::new(())),
 	};
 
 	persist::spawn_stats_snapshotter(engine.clone(), paths.stats.clone(), config.clone());
 	persist::spawn_cache_snapshotter(engine.clone(), paths.cache_snapshot.clone());
-	persist::spawn_querylog_pruner(store.clone(), config.clone());
+	persist::spawn_querylog_writer(engine.clone());
+	persist::spawn_querylog_pruner(engine.clone(), config.clone());
 
 	let dns_binds = config.read().await.server.dns_bind.clone();
 	match bulwark_engine::server::spawn(engine.clone(), &dns_binds).await {
@@ -108,7 +99,10 @@ async fn main() -> anyhow::Result<()> {
 		.with_graceful_shutdown(async move {
 			shutdown_signal().await;
 			tracing::info!("shutting down; persisting query log, stats + cache");
-			log_writer.flush().await;
+			let flushed = persist::with_query_log(&shutdown_engine, QueryLog::flush).await;
+			if let Err(e) = flushed {
+				tracing::warn!(error = %e, "writing the query log failed");
+			}
 			if shutdown_cfg.read().await.stats.persist {
 				persist::save_stats(&shutdown_paths.stats, &shutdown_engine);
 			}

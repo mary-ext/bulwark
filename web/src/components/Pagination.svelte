@@ -2,26 +2,21 @@
 	import Icon from './Icon.svelte';
 
 	let {
-		offset,
-		limit,
-		total,
-		onChange,
+		onNewer,
+		onOlder,
 	}: {
-		offset: number;
-		limit: number;
-		total: number;
-		onChange: (offset: number) => void;
+		/** shows the previous page, or `null` if this is the first one. */
+		onNewer: (() => void) | null;
+		/** shows the next page, or `null` if this is the last one. */
+		onOlder: (() => void) | null;
 	} = $props();
 </script>
 
 <div class="pagination">
-	<button class="btn btn-sm" disabled={offset === 0} onclick={() => onChange(Math.max(0, offset - limit))}>
+	<button class="btn btn-sm" disabled={onNewer === null} onclick={onNewer}>
 		<Icon name="chevronRight" size={14} class="flip" /> Newer
 	</button>
-	<span class="range">
-		{total === 0 ? 0 : offset + 1}–{Math.min(offset + limit, total)} of {total.toLocaleString()}
-	</span>
-	<button class="btn btn-sm" disabled={offset + limit >= total} onclick={() => onChange(offset + limit)}>
+	<button class="btn btn-sm" disabled={onOlder === null} onclick={onOlder}>
 		Older <Icon name="chevronRight" size={14} />
 	</button>
 </div>
@@ -33,11 +28,6 @@
 		justify-content: center;
 		gap: var(--sp-3);
 		margin-top: var(--sp-4);
-	}
-	.range {
-		color: var(--text-dim);
-		font-size: 0.8rem;
-		font-family: var(--font-mono);
 	}
 	.pagination :global(.flip) {
 		transform: rotate(180deg);

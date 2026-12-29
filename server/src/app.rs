@@ -20,7 +20,7 @@ use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
 use tokio::sync::RwLock;
 
 use crate::auth::SessionSigner;
-use crate::persist::{write_atomic, QueryLogWriter};
+use crate::persist::write_atomic;
 
 /// filesystem layout under the data directory.
 #[derive(Debug, Clone)]
@@ -31,8 +31,8 @@ pub struct Paths {
 	pub config: PathBuf,
 	/// stored filter-list text.
 	pub lists_dir: PathBuf,
-	/// disk-backed query-log database (SQLite via Turso).
-	pub querylog_db: PathBuf,
+	/// query log.
+	pub querylog_dir: PathBuf,
 	/// statistics snapshot.
 	pub stats: PathBuf,
 	/// DNS cache snapshot, restored on startup to warm the cache (see
@@ -46,7 +46,7 @@ impl Paths {
 		Self {
 			config: data_dir.join("config.yaml"),
 			lists_dir: data_dir.join("lists"),
-			querylog_db: data_dir.join("querylog.db"),
+			querylog_dir: data_dir.join("querylog"),
 			stats: data_dir.join("stats.json"),
 			cache_snapshot: data_dir.join("cache.snap"),
 			data_dir,
@@ -70,10 +70,6 @@ pub struct AppState {
 	pub paths: Arc<Paths>,
 	/// session token signer.
 	pub sessions: Arc<SessionSigner>,
-	/// disk-backed query log.
-	pub store: Arc<crate::store::QueryStore>,
-	/// writes new entries to the query log.
-	pub log_writer: QueryLogWriter,
 	/// what the live filter was compiled from.
 	pub filter_sources: Arc<tokio::sync::Mutex<FilterSources>>,
 	/// serializes configuration read-modify-write operations.
@@ -216,7 +212,7 @@ fn stats_settings(cfg: &Config) -> StatsSettings {
 ///
 /// # Errors
 ///
-/// returns an error if an upstream spec is invalid.
+/// returns an error if an upstream spec is invalid or the query log cannot be opened.
 pub fn build_engine(
 	mut cfg: Config,
 	paths: &Paths,
@@ -227,9 +223,18 @@ pub fn build_engine(
 	let pool = build_pool(&cfg, None)?;
 	let state = engine_state(&cfg, Arc::new(filter), Arc::new(pool));
 	let cache = Arc::new(DnsCache::new(cache_settings(&cfg)));
-	let log = Arc::new(QueryLog::new(query_log_settings(&cfg)));
+	let log = if cfg.query_log.persist {
+		QueryLog::open(paths.querylog_dir.clone(), query_log_settings(&cfg))
+			.context("opening the query log")?
+	} else {
+		QueryLog::in_memory(query_log_settings(&cfg))
+	};
 	let stats = Arc::new(Stats::new(stats_settings(&cfg)));
-	Ok((Engine::new(state, cache, log, stats), sources, cfg))
+	Ok((
+		Engine::new(state, cache, Arc::new(log), stats),
+		sources,
+		cfg,
+	))
 }
 
 /// validate, persist, and hot-apply a new configuration, rebuilding only what it changes.
@@ -278,7 +283,7 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 	Ok(())
 }
 
-/// ensure the data directory and lists subdirectory exist.
+/// ensure the data directory and its subdirectories exist.
 ///
 /// # Errors
 ///
@@ -288,9 +293,12 @@ pub fn ensure_dirs(paths: &Paths) -> anyhow::Result<()> {
 		.with_context(|| format!("creating data dir {}", paths.data_dir.display()))?;
 	std::fs::create_dir_all(&paths.lists_dir)
 		.with_context(|| format!("creating lists dir {}", paths.lists_dir.display()))?;
+	std::fs::create_dir_all(&paths.querylog_dir)
+		.with_context(|| format!("creating query log dir {}", paths.querylog_dir.display()))?;
 	// protect stored credentials and query history.
 	restrict_to_owner(&paths.data_dir);
 	restrict_to_owner(&paths.lists_dir);
+	restrict_to_owner(&paths.querylog_dir);
 	Ok(())
 }
 

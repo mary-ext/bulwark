@@ -3,10 +3,15 @@
 //! run with `cargo run --release --example statsprobe -p bulwark-engine [DISTINCT] [LEGACY_CAP]`.
 
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
+use std::time::Duration;
 
 use bulwark_engine::clients::ClientMatcher;
 use bulwark_engine::querylog::{QueryAction, QueryLogEntry};
 use bulwark_engine::stats::{Stats, StatsSettings};
+use bulwark_wire::consts::{RCODE_NOERROR, TYPE_A};
+use bulwark_wire::query::QueryKey;
+use bulwark_wire::response::Synthesized;
 
 #[global_allocator]
 static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -16,25 +21,26 @@ fn allocated() -> usize {
 	stats::allocated::read().unwrap()
 }
 
-fn entry(question: &str, client_ip: &str, action: QueryAction) -> QueryLogEntry {
+fn entry(client: u32, action: QueryAction) -> QueryLogEntry {
+	let key = QueryKey::for_name("example.com", TYPE_A).unwrap();
 	QueryLogEntry {
-		question: question.to_string(),
-		client_ip: client_ip.to_string(),
+		time_ms: 0,
+		client_ip: Some(Ipv4Addr::from((10 << 24) | client).into()),
 		action,
-		elapsed_ms: 1.0,
-		..QueryLogEntry::empty()
+		allowlisted: false,
+		response: Synthesized::new(&key, RCODE_NOERROR).finish(),
+		elapsed: Duration::from_millis(1),
 	}
 }
 
 fn main() {
 	let mut args = std::env::args().skip(1);
-	let distinct: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(200_000);
+	let distinct: u32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(200_000);
 	let legacy_cap: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(50_000);
 	let base = allocated();
 	let stats = Stats::new(StatsSettings::default());
 	for i in 0..distinct {
-		let q = format!("name{i}.example.com.");
-		let client = format!("10.{}.{}.{}", (i >> 16) & 0xff, (i >> 8) & 0xff, i & 0xff);
+		let domain = format!("name{i}.example.com");
 		let action = if i % 5 == 0 {
 			QueryAction::Blocked {
 				rule: "||ads^".into(),
@@ -45,7 +51,7 @@ fn main() {
 				upstream: "1.1.1.1".into(),
 			}
 		};
-		stats.record(&entry(&q, &client, action), Some(1.0));
+		stats.record(&domain, &entry(i & 0xff_ffff, action), Some(1.0));
 	}
 	let new_retained = allocated().saturating_sub(base);
 	let snap = stats.snapshot(20, &ClientMatcher::default());

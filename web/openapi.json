@@ -955,9 +955,9 @@
             }
           },
           {
-            "name": "after",
+            "name": "before",
             "in": "query",
-            "description": "only return (and count) entries newer than the one with this id, for following the log.",
+            "description": "only return entries older than the one with this id, for continuing after a page.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -966,12 +966,13 @@
             }
           },
           {
-            "name": "offset",
+            "name": "after",
             "in": "query",
-            "description": "matching entries to skip, newest first.",
+            "description": "only return entries newer than the one with this id, for following the log.",
             "required": false,
             "schema": {
               "type": "integer",
+              "format": "int64",
               "minimum": 0
             }
           },
@@ -1253,6 +1254,17 @@
   },
   "components": {
     "schemas": {
+      "ActionDto": {
+        "type": "string",
+        "description": "outcome of a query.",
+        "enum": [
+          "forwarded",
+          "cached",
+          "blocked",
+          "rewritten",
+          "error"
+        ]
+      },
       "AddListResponse": {
         "type": "object",
         "description": "result of creating a filter list.",
@@ -1804,8 +1816,8 @@
         ],
         "properties": {
           "action": {
-            "type": "string",
-            "description": "one of `forwarded`, `cached`, `blocked`, `rewritten`, or `error`."
+            "$ref": "#/components/schemas/ActionDto",
+            "description": "outcome."
           },
           "allowlisted": {
             "type": "boolean",
@@ -1862,7 +1874,7 @@
           },
           "question": {
             "type": "string",
-            "description": "queried name in its wire case."
+            "description": "queried name in lowercase."
           },
           "rcode": {
             "type": "string",
@@ -1953,12 +1965,12 @@
           },
           "persist": {
             "type": "boolean",
-            "description": "persist the query log to disk so it survives restarts. when off, the log\nis kept in an in-memory database for the lifetime of the process."
+            "description": "persist the query log to disk so it survives restarts. when off, only the\nlatest entries are kept, in memory."
           },
           "retention_days": {
             "type": "integer",
             "format": "int32",
-            "description": "how many days of query log to retain (independent of `stats`). entries\nolder than this are pruned periodically. 0 disables time-based pruning\n(the log is kept indefinitely).",
+            "description": "how many days of query log to retain (independent of `stats`). older entries\nare deleted about a day's worth at a time. 0 keeps the log indefinitely.",
             "minimum": 0
           }
         }
@@ -1967,8 +1979,7 @@
         "type": "object",
         "description": "a page of query-log entries.",
         "required": [
-          "entries",
-          "total"
+          "entries"
         ],
         "properties": {
           "entries": {
@@ -1976,11 +1987,24 @@
             "items": {
               "$ref": "#/components/schemas/LogEntryView"
             },
-            "description": "entries on this page, newest first."
+            "description": "matching entries, newest first."
           },
-          "total": {
-            "type": "integer",
-            "description": "total entries matching the filter (across all pages), for pagination.",
+          "newest": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`after` for continuing with newer entries. absent if there are no entries in the range, matching\nor not.",
+            "minimum": 0
+          },
+          "next": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`before` for continuing with older entries, if there may be more. set even if the page is not\nfull when looking for matches takes long.",
             "minimum": 0
           }
         }

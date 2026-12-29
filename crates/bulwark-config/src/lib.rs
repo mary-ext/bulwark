@@ -319,13 +319,12 @@ pub struct QueryLogConfig {
 	/// whether queries are logged.
 	#[serde(default = "btrue")]
 	pub enabled: bool,
-	/// persist the query log to disk so it survives restarts. when off, the log
-	/// is kept in an in-memory database for the lifetime of the process.
+	/// persist the query log to disk so it survives restarts. when off, only the
+	/// latest entries are kept, in memory.
 	#[serde(default = "btrue")]
 	pub persist: bool,
-	/// how many days of query log to retain (independent of `stats`). entries
-	/// older than this are pruned periodically. 0 disables time-based pruning
-	/// (the log is kept indefinitely).
+	/// how many days of query log to retain (independent of `stats`). older entries
+	/// are deleted about a day's worth at a time. 0 keeps the log indefinitely.
 	#[serde(default = "default_log_retention_days")]
 	pub retention_days: u32,
 }

@@ -10,7 +10,8 @@ use std::time::Duration;
 use bulwark_config::{BlockingMode, ClientConfig};
 use bulwark_filter::list::compile_one;
 use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
-use bulwark_wire::query::ReplyTransport;
+use bulwark_wire::query::{KeyFlags, QueryKey, ReplyTransport};
+use bulwark_wire::text::describe_answers;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::svcb::{IpHint, SvcParamKey, SvcParamValue, SVCB};
 use hickory_proto::rr::rdata::{A, AAAA, CNAME, HTTPS};
@@ -20,7 +21,9 @@ use tokio::net::UdpSocket;
 use crate::block::BlockSettings;
 use crate::cache::{CacheSettings, DnsCache};
 use crate::clients::ClientMatcher;
-use crate::querylog::{QueryAction, QueryLog, QueryLogSettings};
+use crate::querylog::{
+	LogFilter, PageRange, QueryAction, QueryLog, QueryLogEntry, QueryLogSettings,
+};
 use crate::stats::{Stats, StatsSettings};
 use crate::{Engine, EngineState};
 
@@ -91,7 +94,7 @@ async fn make_engine(rules: &str, upstream: SocketAddr) -> Arc<Engine> {
 			capacity: 100,
 			..Default::default()
 		})),
-		Arc::new(QueryLog::new(QueryLogSettings::default())),
+		Arc::new(QueryLog::in_memory(QueryLogSettings::default())),
 		Arc::new(Stats::new(StatsSettings {
 			retention_days: 1,
 			..Default::default()
@@ -120,6 +123,23 @@ async fn ask_from(engine: &Engine, query: Message, client: IpAddr) -> Message {
 
 async fn ask(engine: &Engine, query: Message) -> Message {
 	ask_from(engine, query, local()).await
+}
+
+fn last_logged(engine: &Engine) -> QueryLogEntry {
+	let range = PageRange {
+		before: None,
+		after: None,
+		limit: 1,
+	};
+	let page = engine
+		.log()
+		.page(&LogFilter::default(), range, &engine.clients())
+		.unwrap();
+	page.entries
+		.into_iter()
+		.next()
+		.expect("a logged query")
+		.entry
 }
 
 #[tokio::test]
@@ -206,39 +226,33 @@ async fn cname_rewrite_resolves_the_target() {
 async fn logs_the_query_as_asked() {
 	let (up, _) = mock_upstream(Ipv4Addr::new(5, 6, 7, 8)).await;
 	let engine = make_engine("", up).await;
-	let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-	engine.log().set_sink(tx);
 	ask(&engine, query("logged.test.", RecordType::A)).await;
-	let entry = rx.try_recv().unwrap();
-	assert_eq!(entry.question, "logged.test.");
-	assert_eq!((&*entry.qtype, &*entry.rcode), ("A", "NOERROR"));
-	assert_eq!(entry.answers, ["A 5.6.7.8"]);
-	assert_eq!(entry.upstream(), Some("mock"));
+	let entry = last_logged(&engine);
+	let message = entry.response.message();
+	let name = QueryKey::new(message.question(), KeyFlags::default()).name();
+	assert_eq!(name, "logged.test");
+	assert_eq!(describe_answers(&message), ["A 5.6.7.8"]);
+	let upstream = "mock".into();
+	assert_eq!(entry.action, QueryAction::Forwarded { upstream });
+	assert_eq!(entry.client_ip, Some(local()));
 }
 
 #[tokio::test]
 async fn blocks_filtered_domain() {
 	let (up, count) = mock_upstream(Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("||ads.example.com^", up).await;
-	let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-	engine.log().set_sink(tx);
-
 	let r = ask(&engine, query("ads.example.com.", RecordType::A)).await;
 	assert_eq!(r.metadata.response_code, ResponseCode::NXDomain);
 	assert_eq!(count.load(Ordering::SeqCst), 0);
 
-	let entry = rx.try_recv().expect("blocked query logged");
-	assert!(matches!(entry.action, QueryAction::Blocked { .. }));
-	assert!(entry.is_blocked());
+	let action = last_logged(&engine).action;
+	assert!(matches!(action, QueryAction::Blocked { .. }));
 }
 
 #[tokio::test]
 async fn uncloaks_blocked_cname_target() {
 	let up = mock_upstream_cname("tracker.evil.net.", Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("||tracker.evil.net^", up).await;
-
-	let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-	engine.log().set_sink(tx);
 
 	let r = ask(&engine, query("data.brand.com.", RecordType::A)).await;
 	assert_eq!(
@@ -247,8 +261,8 @@ async fn uncloaks_blocked_cname_target() {
 		"a blocked CNAME target should turn the whole response into a block"
 	);
 
-	let entry = rx.try_recv().expect("uncloaked query logged");
-	assert!(matches!(entry.action, QueryAction::Blocked { .. }));
+	let action = last_logged(&engine).action;
+	assert!(matches!(action, QueryAction::Blocked { .. }));
 }
 
 #[tokio::test]

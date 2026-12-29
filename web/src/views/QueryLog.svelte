@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { ok } from '@oazapfts/runtime';
 	import { DropdownMenu } from 'bits-ui';
+	import { onMount } from 'svelte';
 
 	import * as api from '../api/generated';
 	import type { LogEntryView } from '../api/generated';
@@ -16,11 +17,13 @@
 	import { toaster } from '../lib/toast.svelte';
 
 	let entries = $state<LogEntryView[]>([]);
-	let total = $state(0);
 	let search = $state('');
 	let client = $state('');
 	let blockedOnly = $state(false);
-	let offset = $state(0);
+	// `before` of the current page and of those leading to it. the first page has none.
+	let cursors = $state<number[]>([]);
+	let older = $state<number | null>(null);
+	let newest: number | null = null;
 	let live = $state(false); // auto-refresh is opt-in and starts OFF.
 	const limit = 100;
 	const liveIntervalMs = 4000;
@@ -35,41 +38,75 @@
 
 	// ignore stale search responses.
 	let loadSeq = 0;
+	let loadTimer: ReturnType<typeof setTimeout> | undefined;
+	// unlike `loading`, also covers updates of the live view, which should go unnoticed.
+	let isBusy = false;
 
+	const fetchEntries = (range: { before?: number; after?: number; limit: number }) => {
+		return ok(
+			api.getQuerylog({
+				search: search || undefined,
+				client: client || undefined,
+				blockedOnly,
+				...range,
+			}),
+		);
+	};
+
+	/** loads the current page. */
 	const load = async () => {
-		await request(null);
-	};
-
-	const loadNew = async () => {
-		await request(entries[0]?.id ?? null);
-	};
-
-	/** loads the current page, or if `after` is set, adds the entries newer than that id to it. */
-	const request = async (after: number | null) => {
-		const seq = ++loadSeq;
 		loading = true;
-		try {
-			const r = await ok(
-				api.getQuerylog({
-					search: search || undefined,
-					client: client || undefined,
-					blockedOnly,
-					after: after ?? undefined,
-					offset,
-					limit,
-				}),
-			);
-			if (seq !== loadSeq) {
+		await request(async (isCurrent) => {
+			let found: LogEntryView[] = [];
+			let before = cursors.at(-1) ?? null;
+			// the server may stop before the page is full to keep each request short.
+			do {
+				const r = await fetchEntries({ before: before ?? undefined, limit: limit - found.length });
+				if (!isCurrent()) {
+					return;
+				}
+				if (before === null) {
+					newest = r.newest ?? null;
+				}
+				found = [...found, ...r.entries];
+				before = r.next ?? null;
+				entries = found;
+				older = before;
+				now = Date.now();
+			} while (before !== null && found.length < limit);
+		});
+	};
+
+	/** adds entries that were logged since the first page was loaded. */
+	const loadNew = async () => {
+		await request(async (isCurrent) => {
+			const r = await fetchEntries({ after: newest ?? undefined, limit });
+			if (!isCurrent()) {
 				return;
-			} // superseded by a newer load
-			if (after === null) {
-				entries = r.entries;
-				total = r.total;
-			} else {
-				entries = [...r.entries, ...entries].slice(0, limit);
-				total += r.total;
 			}
+			newest = r.newest ?? newest;
 			now = Date.now();
+			if (r.entries.length === 0) {
+				return;
+			}
+			const merged = [...r.entries, ...entries];
+			if (merged.length > limit) {
+				older = merged[limit - 1].id;
+			}
+			entries = merged.slice(0, limit);
+		});
+	};
+
+	/**
+	 * runs a load that supersedes any earlier one.
+	 *
+	 * @param run the load, given a function that tells whether it has been superseded itself
+	 */
+	const request = async (run: (isCurrent: () => boolean) => Promise<void>) => {
+		const seq = ++loadSeq;
+		isBusy = true;
+		try {
+			await run(() => seq === loadSeq);
 		} catch (e) {
 			if (seq === loadSeq && !isStatus(e, 401)) {
 				toaster.show('Failed to load query log', true);
@@ -77,18 +114,20 @@
 		} finally {
 			if (seq === loadSeq) {
 				loading = false;
+				isBusy = false;
 			}
 		}
 	};
 
-	$effect(() => {
-		search;
-		client;
-		blockedOnly;
-		offset;
-		// debounce text filters.
-		const t = setTimeout(load, 250);
-		return () => clearTimeout(t);
+	// waits for typing to pause.
+	const loadSoon = () => {
+		clearTimeout(loadTimer);
+		loadTimer = setTimeout(load, 250);
+	};
+
+	onMount(() => {
+		load();
+		return () => clearTimeout(loadTimer);
 	});
 
 	$effect(() => {
@@ -97,7 +136,7 @@
 		}
 		let updates = 0;
 		const t = setInterval(() => {
-			if (offset !== 0) {
+			if (cursors.length > 0 || isBusy) {
 				return;
 			}
 			updates += 1;
@@ -110,11 +149,7 @@
 		return () => clearInterval(t);
 	});
 
-	const bareDomain = (question: string): string => {
-		return question.replace(/\.$/, '');
-	};
-
-	const tone = (e: LogEntryView): 'good' | 'bad' | 'info' | 'warn' | 'neutral' => {
+	const tone = (e: LogEntryView): 'good' | 'bad' | 'info' | 'warn' => {
 		if (e.allowlisted) {
 			return 'good';
 		}
@@ -122,15 +157,12 @@
 			case 'blocked':
 			case 'error':
 				return 'bad';
-			case 'allowed':
 			case 'forwarded':
 				return 'good';
 			case 'cached':
 				return 'info';
 			case 'rewritten':
 				return 'warn';
-			default:
-				return 'neutral';
 		}
 	};
 
@@ -140,7 +172,7 @@
 
 	// emit AdGuard-compatible rules.
 	const addRule = async (e: LogEntryView, allow: boolean) => {
-		const domain = bareDomain(e.question);
+		const domain = e.question;
 		const rule = `${allow ? '@@' : ''}||${domain}^$important`;
 		try {
 			const r = await ok(api.addCustomRule({ rule }));
@@ -163,24 +195,43 @@
 		sheetOpen = false;
 	};
 
-	const resetOffset = () => {
-		offset = 0;
+	// the cursor for older entries is unknown until the page has loaded.
+	const showPage = (path: number[]) => {
+		clearTimeout(loadTimer);
+		cursors = path;
+		older = null;
+		load();
+	};
+
+	const showNewest = () => {
+		cursors = [];
+		older = null;
+		loadSoon();
+	};
+
+	const showOlder = () => {
+		if (older !== null) {
+			showPage([...cursors, older]);
+		}
+	};
+
+	const showNewer = () => {
+		showPage(cursors.slice(0, -1));
 	};
 </script>
 
 <div class="page-head">
 	<h1 class="page-title">Query Log</h1>
-	<span class="page-sub">{total.toLocaleString()} matching</span>
 </div>
 
 <div class="toolbar">
 	<div class="search-field">
 		<Icon name="search" size={15} class="search-icon" />
-		<input placeholder="Search domain…" bind:value={search} oninput={resetOffset} />
+		<input placeholder="Search domain…" bind:value={search} oninput={showNewest} />
 	</div>
-	<input class="client-field" placeholder="Client IP / name…" bind:value={client} oninput={resetOffset} />
+	<input class="client-field" placeholder="Client IP / name…" bind:value={client} oninput={showNewest} />
 	<label class="inline-switch">
-		<Switch bind:checked={blockedOnly} onCheckedChange={resetOffset} />
+		<Switch bind:checked={blockedOnly} onCheckedChange={showNewest} />
 		<span>Blocked only</span>
 	</label>
 	<label class="inline-switch">
@@ -233,7 +284,7 @@
 						</DropdownMenu.Trigger>
 						<DropdownMenu.Portal>
 							<DropdownMenu.Content class="bw-menu" align="end" sideOffset={4}>
-								<span class="bw-menu-label">{bareDomain(e.question)}</span>
+								<span class="bw-menu-label">{e.question}</span>
 								<DropdownMenu.Item class="bw-menu-item" onSelect={() => addRule(e, true)}>
 									<Icon name="allow" size={15} /> Allow this domain
 								</DropdownMenu.Item>
@@ -260,12 +311,15 @@
 		{/snippet}
 
 		{#snippet empty()}
-			No matching queries.
+			{loading ? 'Searching…' : 'No matching queries.'}
 		{/snippet}
 	</ResponsiveTable>
 </div>
 
-<Pagination {offset} {limit} {total} onChange={(o) => (offset = o)} />
+<Pagination
+	onNewer={cursors.length > 0 ? showNewer : null}
+	onOlder={older !== null && entries.length === limit ? showOlder : null}
+/>
 
 <!-- detail view: bottom sheet on mobile, centered dialog on desktop. -->
 <Sheet bind:open={sheetOpen} title="Query detail" variant={isMobile.matches ? 'sheet' : 'dialog'}>
@@ -275,7 +329,7 @@
 				<h4 class="detail-heading">Request</h4>
 				<dl>
 					<dt>Domain</dt>
-					<dd class="mono wrap">{bareDomain(detail.question)}</dd>
+					<dd class="mono wrap">{detail.question}</dd>
 					<dt>Type</dt>
 					<dd class="mono">{detail.qtype}</dd>
 					<dt>Client</dt>
@@ -305,7 +359,7 @@
 						<dt>Rule</dt>
 						<dd class="mono wrap">{detail.rule}</dd>
 						<dt>Filter list</dt>
-						<dd>{detail.list_name ?? (detail.list_id === 0 ? 'Custom rules' : '—')}</dd>
+						<dd>{detail.list_name ?? '—'}</dd>
 					{/if}
 					<dt>Upstream</dt>
 					<dd class="mono">{detail.upstream ?? (detail.action === 'cached' ? 'cache' : '—')}</dd>
@@ -412,9 +466,6 @@
 	}
 	.status-info {
 		color: var(--info-fg);
-	}
-	.status-neutral {
-		color: var(--text-dim);
 	}
 	.resp-latency {
 		flex-shrink: 0;

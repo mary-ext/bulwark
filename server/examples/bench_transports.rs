@@ -177,7 +177,7 @@ async fn whole_chain(name: &str, spec: &str, filter: Arc<FilterEngine>, n: usize
 			max_ttl: 3600,
 			..Default::default()
 		})),
-		Arc::new(QueryLog::new(QueryLogSettings::default())),
+		Arc::new(QueryLog::in_memory(QueryLogSettings::default())),
 		Arc::new(Stats::new(StatsSettings {
 			retention_days: 24,
 			..Default::default()

@@ -100,12 +100,11 @@ export type PrivacyConfig = {
 export type QueryLogConfig = {
     /** whether queries are logged. */
     enabled?: boolean;
-    /** persist the query log to disk so it survives restarts. when off, the log
-    is kept in an in-memory database for the lifetime of the process. */
+    /** persist the query log to disk so it survives restarts. when off, only the
+    latest entries are kept, in memory. */
     persist?: boolean;
-    /** how many days of query log to retain (independent of `stats`). entries
-    older than this are pruned periodically. 0 disables time-based pruning
-    (the log is kept indefinitely). */
+    /** how many days of query log to retain (independent of `stats`). older entries
+    are deleted about a day's worth at a time. 0 keeps the log indefinitely. */
     retention_days?: number;
 };
 export type ServerConfig = {
@@ -243,9 +242,10 @@ export type Credentials = {
     /** admin username. */
     username: string;
 };
+export type ActionDto = "forwarded" | "cached" | "blocked" | "rewritten" | "error";
 export type LogEntryView = {
-    /** one of `forwarded`, `cached`, `blocked`, `rewritten`, or `error`. */
-    action: string;
+    /** outcome. */
+    action: ActionDto;
     /** true if an `@@` exception allowed an otherwise-blocked query. */
     allowlisted: boolean;
     /** short summary of answer records (e.g. `["A 1.2.3.4"]`). */
@@ -264,7 +264,7 @@ export type LogEntryView = {
     list_name?: string | null;
     /** record type label. */
     qtype: string;
-    /** queried name in its wire case. */
+    /** queried name in lowercase. */
     question: string;
     /** response code label. */
     rcode: string;
@@ -276,10 +276,14 @@ export type LogEntryView = {
     upstream?: string | null;
 };
 export type QueryLogResponse = {
-    /** entries on this page, newest first. */
+    /** matching entries, newest first. */
     entries: LogEntryView[];
-    /** total entries matching the filter (across all pages), for pagination. */
-    total: number;
+    /** `after` for continuing with newer entries. absent if there are no entries in the range, matching
+    or not. */
+    newest?: number | null;
+    /** `before` for continuing with older entries, if there may be more. set even if the page is not
+    full when looking for matches takes long. */
+    next?: number | null;
 };
 export type SeriesPointDto = {
     /** blocked queries in this hour. */
@@ -743,12 +747,12 @@ export function logout(opts?: Oazapfts.RequestOpts) {
 /**
  * returns a page of query-log entries, newest first.
  */
-export function getQuerylog({ search, client, blockedOnly, after, offset, limit }: {
+export function getQuerylog({ search, client, blockedOnly, before, after, limit }: {
     search?: string;
     client?: string;
     blockedOnly?: boolean;
+    before?: number;
     after?: number;
-    offset?: number;
     limit?: number;
 } = {}, opts?: Oazapfts.RequestOpts) {
     return oazapfts.fetchJson<{
@@ -761,8 +765,8 @@ export function getQuerylog({ search, client, blockedOnly, after, offset, limit 
         search,
         client,
         blocked_only: blockedOnly,
+        before,
         after,
-        offset,
         limit
     }))}`, {
         ...opts

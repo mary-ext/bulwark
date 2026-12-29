@@ -16,7 +16,7 @@ use bulwark_config::{
 	BlockingMode, CacheConfig, ClientConfig, Config, FilterListConfig, PrivacyConfig,
 	QueryLogConfig, ServerConfig, StatsConfig, UpstreamsConfig,
 };
-use bulwark_engine::querylog::LogFilter;
+use bulwark_engine::querylog::{LogFilter, PageRange, QueryLog};
 use bulwark_filter::engine::{MatchInfo, Verdict};
 use bulwark_filter::rule::ClientInfo;
 use bulwark_upstream::pool::test_spec;
@@ -30,8 +30,8 @@ use crate::app::{apply_config, write_list_text, AppState};
 use crate::auth::{
 	hash_password, verify_password, SessionVerdict, SESSION_COOKIE, SESSION_TTL_SECS,
 };
-use crate::dto::{LogEntryNames, LogEntryView, QueryLogResponse, StatsResponse, UpstreamStatDto};
-use crate::store::{run_blocking, PageRange};
+use crate::dto::{LogEntryView, QueryLogResponse, StatsResponse, UpstreamStatDto};
+use crate::persist::with_query_log;
 
 // #region responses
 
@@ -1152,12 +1152,12 @@ pub struct LogQuery {
 	/// only return blocked entries.
 	#[serde(default)]
 	pub blocked_only: bool,
-	/// only return (and count) entries newer than the one with this id, for following the log.
+	/// only return entries older than the one with this id, for continuing after a page.
+	#[serde(default)]
+	pub before: Option<u64>,
+	/// only return entries newer than the one with this id, for following the log.
 	#[serde(default)]
 	pub after: Option<u64>,
-	/// matching entries to skip, newest first.
-	#[serde(default)]
-	pub offset: usize,
 	/// maximum entries to return, capped at 1000.
 	#[serde(default = "default_limit")]
 	pub limit: usize,
@@ -1183,37 +1183,26 @@ pub async fn get_querylog(
 		search: q.search,
 		client: q.client,
 		blocked_only: q.blocked_only,
-		after: q.after,
 	};
 	let range = PageRange {
-		offset: q.offset,
-		limit: q.limit.min(1000),
+		before: q.before,
+		after: q.after,
+		limit: q.limit.clamp(1, 1000),
 	};
+	let list_names = list_names(&*state.config.read().await);
 	let clients = state.engine.clients();
-	state.log_writer.flush().await;
-	let page = {
-		let (store, clients) = (state.store.clone(), clients.clone());
-		run_blocking(async move { store.query(&filter, range, &clients).await })
-			.await
-			.map_err(internal)?
-	};
-
-	let names = list_names(&*state.config.read().await);
-	let entries: Vec<LogEntryView> = page
-		.entries
-		.into_iter()
-		.map(|entry| {
-			let names = LogEntryNames {
-				client: clients.name_for_str(&entry.client_ip).map(str::to_string),
-				list: entry.list_id().and_then(|id| names.get(&id).cloned()),
-			};
-			LogEntryView::new(entry, names)
+	let response = with_query_log(&state.engine, move |log| {
+		let page = log.page(&filter, range, &clients)?;
+		let entries = page.entries.into_iter();
+		Ok(QueryLogResponse {
+			entries: entries
+				.map(|stored| LogEntryView::new(stored, &clients, &list_names))
+				.collect(),
+			newest: page.newest,
+			next: page.next,
 		})
-		.collect();
-	Ok(Json(QueryLogResponse {
-		entries,
-		total: page.total,
-	}))
+	});
+	Ok(Json(response.await.map_err(internal)?))
 }
 
 /// deletes every query-log entry.
@@ -1224,9 +1213,7 @@ pub async fn get_querylog(
     responses((status = 200, body = OkResponse), (status = 401, body = ErrorResponse))
 )]
 pub async fn clear_querylog(State(state): State<AppState>) -> ApiResult<Json<OkResponse>> {
-	state.log_writer.flush().await;
-	let store = state.store.clone();
-	run_blocking(async move { store.clear().await })
+	with_query_log(&state.engine, QueryLog::clear)
 		.await
 		.map_err(internal)?;
 	Ok(OkResponse::ok())

@@ -51,6 +51,24 @@ impl Response {
 		&self.bytes
 	}
 
+	/// encodes the response without its other sections, and without the answers that exceed `max_len`
+	/// bytes. returns the header and what follows it.
+	pub fn answers_only(&self, max_len: usize) -> ([u8; HEADER_LEN], &[u8]) {
+		let mut count: u16 = 0;
+		let mut end = self.question_end;
+		for record in self.message().answers() {
+			if record.end() > max_len {
+				break;
+			}
+			count += 1;
+			end = record.end();
+		}
+		let mut header = [0; HEADER_LEN];
+		header[..6].copy_from_slice(&self.bytes[..6]);
+		header[6..8].copy_from_slice(&count.to_be_bytes());
+		(header, &self.bytes[HEADER_LEN..end])
+	}
+
 	/// the response's contents.
 	pub fn message(&self) -> Message<'_> {
 		Message::from_valid(&self.bytes, self.question_end)

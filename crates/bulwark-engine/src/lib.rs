@@ -21,7 +21,6 @@ use bulwark_wire::consts::{RCODE_SERVFAIL, TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB};
 use bulwark_wire::name;
 use bulwark_wire::query::{Query, QueryKey, Rejection, ReplyTransport};
 use bulwark_wire::response::{Response, Synthesized};
-use bulwark_wire::text::{describe_answers, rcode_label, rtype_label};
 
 use crate::block::{append_addresses, block_response, rewrite_response, BlockSettings, Rewritten};
 use crate::cache::{DnsCache, HitFreshness};
@@ -203,7 +202,7 @@ impl Engine {
 		let answer = self.answer(&state, &client, &key).await;
 
 		let reply = query.reply(&answer.response, answer.ttl, transport);
-		self.record(&query, &key, client_ip, answer, start.elapsed());
+		self.record(&key, client_ip, answer, start.elapsed());
 		reply
 	}
 
@@ -274,7 +273,7 @@ impl Engine {
 					response: resolved.response,
 					ttl: None,
 					action: QueryAction::Forwarded {
-						upstream: resolved.upstream.to_string(),
+						upstream: resolved.upstream,
 					},
 					allowlisted: false,
 					upstream_rtt_ms: Some(resolved.rtt_ms),
@@ -301,37 +300,25 @@ impl Engine {
 	}
 
 	/// records a completed query in the statistics and the query log.
-	fn record(
-		&self,
-		query: &Query<'_>,
-		key: &QueryKey,
-		client_ip: IpAddr,
-		answer: Answer,
-		elapsed: Duration,
-	) {
+	fn record(&self, key: &QueryKey, client_ip: IpAddr, answer: Answer, elapsed: Duration) {
 		let stats_on = self.stats.is_enabled();
 		let log_on = self.log.is_enabled();
 		if !stats_on && !log_on {
 			return;
 		}
-		let rcode = answer.response.message().rcode();
-		let mut entry = QueryLogEntry {
-			id: 0,
+		let entry = QueryLogEntry {
 			time_ms: now_ms(),
-			client_ip: client_ip.to_string(),
-			question: format!("{}.", query.name()),
-			qtype: rtype_label(key.rtype()),
+			client_ip: Some(client_ip),
 			action: answer.action,
 			allowlisted: answer.allowlisted,
-			rcode: rcode_label(rcode).into(),
-			answers: Vec::new(),
-			elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+			response: answer.response,
+			elapsed,
 		};
 		if stats_on {
-			self.stats.record(&entry, answer.upstream_rtt_ms);
+			self.stats
+				.record(&key.name(), &entry, answer.upstream_rtt_ms);
 		}
 		if log_on {
-			entry.answers = describe_answers(&answer.response.message());
 			self.log.push(entry);
 		}
 	}

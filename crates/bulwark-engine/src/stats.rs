@@ -206,8 +206,8 @@ impl Stats {
 		self.state.lock().settings.enabled
 	}
 
-	/// records a completed query and optional upstream RTT.
-	pub fn record(&self, entry: &QueryLogEntry, upstream_rtt_ms: Option<f64>) {
+	/// records a completed query for `domain`, with the round-trip time of the upstream if one was asked.
+	pub fn record(&self, domain: &str, entry: &QueryLogEntry, upstream_rtt_ms: Option<f64>) {
 		let mut state = self.state.lock();
 		let settings = state.settings;
 		if !settings.enabled {
@@ -215,10 +215,9 @@ impl Stats {
 		}
 		let s = &mut state.data;
 
-		let blocked = entry.is_blocked();
-		let domain = entry.question.trim_end_matches('.');
-		let client = entry.client_ip.as_str();
-		let up_ms = upstream_rtt_ms.unwrap_or(entry.elapsed_ms);
+		let blocked = matches!(entry.action, QueryAction::Blocked { .. });
+		let elapsed_ms = entry.elapsed.as_secs_f64() * 1000.0;
+		let up_ms = upstream_rtt_ms.unwrap_or(elapsed_ms);
 		let up_idx = hist_index(up_ms);
 		let hour = entry.time_ms / 1000 / 3600;
 
@@ -239,7 +238,7 @@ impl Stats {
 			if s.proc_time_hist.is_empty() {
 				s.proc_time_hist = vec![0; LATENCY_BUCKETS_MS.len() + 1];
 			}
-			s.proc_time_hist[hist_index(entry.elapsed_ms)] += 1;
+			s.proc_time_hist[hist_index(elapsed_ms)] += 1;
 		}
 
 		if blocked {
@@ -247,10 +246,11 @@ impl Stats {
 		} else {
 			s.resolved_domains.bump(domain, TOPK_KEYS);
 		}
-		if !settings.anonymize {
-			s.clients.bump(client, TOPK_KEYS);
+		if let Some(client) = entry.client_ip.filter(|_| !settings.anonymize) {
+			s.clients.bump(&client.to_string(), TOPK_KEYS);
 		}
-		if let Some(up) = entry.upstream() {
+		if let QueryAction::Forwarded { upstream } = &entry.action {
+			let up = &**upstream;
 			bump(&mut s.upstreams, up);
 			match s.upstream_rtt_sum.get_mut(up) {
 				Some(v) => *v += up_ms,
@@ -547,20 +547,24 @@ pub struct LatencyPercentiles {
 
 #[cfg(test)]
 mod tests {
+	use std::net::IpAddr;
+	use std::time::Duration;
+
+	use bulwark_wire::consts::{RCODE_NOERROR, TYPE_A};
+	use bulwark_wire::query::QueryKey;
+	use bulwark_wire::response::Synthesized;
+
 	use super::*;
 
-	fn entry(q: &str, action: QueryAction, ms: f64) -> QueryLogEntry {
+	fn entry(action: QueryAction, ms: f64) -> QueryLogEntry {
+		let key = QueryKey::for_name("x.com", TYPE_A).unwrap();
 		QueryLogEntry {
-			id: 0,
 			time_ms: 1_700_000_000_000,
-			client_ip: "10.0.0.1".into(),
-			question: q.into(),
-			qtype: "A".into(),
+			client_ip: Some(IpAddr::from([10, 0, 0, 1])),
 			action,
 			allowlisted: false,
-			rcode: "NOERROR".into(),
-			answers: Vec::new(),
-			elapsed_ms: ms,
+			response: Synthesized::new(&key, RCODE_NOERROR).finish(),
+			elapsed: Duration::from_secs_f64(ms / 1000.0),
 		}
 	}
 
@@ -573,17 +577,17 @@ mod tests {
 
 	fn forwarded(up: &str) -> QueryAction {
 		QueryAction::Forwarded {
-			upstream: up.to_string(),
+			upstream: up.into(),
 		}
 	}
 
 	#[test]
 	fn counts_and_top_n() {
 		let s = Stats::new(StatsSettings::default());
-		s.record(&entry("ads.com.", blocked(), 0.5), None);
-		s.record(&entry("ads.com.", blocked(), 0.5), None);
-		s.record(&entry("good.com.", forwarded("1.1.1.1"), 12.0), Some(12.0));
-		s.record(&entry("good.com.", QueryAction::Cached, 0.1), None);
+		s.record("ads.com", &entry(blocked(), 0.5), None);
+		s.record("ads.com", &entry(blocked(), 0.5), None);
+		s.record("good.com", &entry(forwarded("1.1.1.1"), 12.0), Some(12.0));
+		s.record("good.com", &entry(QueryAction::Cached, 0.1), None);
 
 		let snap = s.snapshot(10, &ClientMatcher::default());
 		assert_eq!(snap.total, 4);
@@ -601,8 +605,8 @@ mod tests {
 
 	fn entry_ip(ip: &str, action: QueryAction) -> QueryLogEntry {
 		QueryLogEntry {
-			client_ip: ip.into(),
-			..entry("x.com.", action, 1.0)
+			client_ip: Some(ip.parse().unwrap()),
+			..entry(action, 1.0)
 		}
 	}
 
@@ -611,10 +615,10 @@ mod tests {
 		use bulwark_config::ClientConfig;
 
 		let s = Stats::new(StatsSettings::default());
-		s.record(&entry_ip("10.0.0.1", forwarded("u")), None);
-		s.record(&entry_ip("10.0.0.2", forwarded("u")), None);
-		s.record(&entry_ip("10.0.0.2", forwarded("u")), None);
-		s.record(&entry_ip("192.168.1.5", forwarded("u")), None);
+		s.record("x.com", &entry_ip("10.0.0.1", forwarded("u")), None);
+		s.record("x.com", &entry_ip("10.0.0.2", forwarded("u")), None);
+		s.record("x.com", &entry_ip("10.0.0.2", forwarded("u")), None);
+		s.record("x.com", &entry_ip("192.168.1.5", forwarded("u")), None);
 		let bare = s.snapshot(10, &ClientMatcher::default());
 		assert_eq!(bare.top_clients.len(), 3);
 		let m = ClientMatcher::build(&[ClientConfig {
@@ -641,8 +645,8 @@ mod tests {
 			anonymize: true,
 			..Default::default()
 		});
-		s.record(&entry_ip("10.0.0.1", forwarded("u")), None);
-		s.record(&entry_ip("10.0.0.2", forwarded("u")), None);
+		s.record("x.com", &entry_ip("10.0.0.1", forwarded("u")), None);
+		s.record("x.com", &entry_ip("10.0.0.2", forwarded("u")), None);
 		let snap = s.snapshot(10, &ClientMatcher::default());
 		assert_eq!(snap.total, 2, "queries are still counted");
 		assert!(
@@ -654,7 +658,7 @@ mod tests {
 	#[test]
 	fn export_import_roundtrip() {
 		let s = Stats::new(StatsSettings::default());
-		s.record(&entry("x.com.", forwarded("8.8.8.8"), 3.0), Some(3.0));
+		s.record("x.com", &entry(forwarded("8.8.8.8"), 3.0), Some(3.0));
 		let dump = s.export(CacheCounters::default());
 		let s2 = Stats::new(StatsSettings::default());
 		s2.import(&dump);
@@ -698,10 +702,10 @@ mod tests {
 	fn per_upstream_percentiles() {
 		let s = Stats::new(StatsSettings::default());
 		for _ in 0..95 {
-			s.record(&entry("a.com.", forwarded("up"), 5.0), Some(5.0));
+			s.record("a.com", &entry(forwarded("up"), 5.0), Some(5.0));
 		}
 		for _ in 0..5 {
-			s.record(&entry("a.com.", forwarded("up"), 300.0), Some(300.0));
+			s.record("a.com", &entry(forwarded("up"), 300.0), Some(300.0));
 		}
 		let snap = s.snapshot(10, &ClientMatcher::default());
 		let p = snap
@@ -717,7 +721,7 @@ mod tests {
 	fn per_upstream_latency_ignores_failover_wall_clock() {
 		let s = Stats::new(StatsSettings::default());
 		for _ in 0..100 {
-			s.record(&entry("a.com.", forwarded("fast"), 1010.0), Some(5.0));
+			s.record("a.com", &entry(forwarded("fast"), 1010.0), Some(5.0));
 		}
 		let snap = s.snapshot(10, &ClientMatcher::default());
 		let p = snap
@@ -745,10 +749,10 @@ mod tests {
 	fn errored_queries_excluded_from_processing_latency() {
 		let s = Stats::new(StatsSettings::default());
 		for _ in 0..100 {
-			s.record(&entry("ok.com.", forwarded("1.1.1.1"), 3.0), Some(3.0));
+			s.record("ok.com", &entry(forwarded("1.1.1.1"), 3.0), Some(3.0));
 		}
 		for _ in 0..10 {
-			s.record(&entry("dead.com.", QueryAction::Error, 5000.0), None);
+			s.record("dead.com", &entry(QueryAction::Error, 5000.0), None);
 		}
 		let snap = s.snapshot(10, &ClientMatcher::default());
 		assert_eq!(snap.errors, 10);
@@ -765,8 +769,8 @@ mod tests {
 			retention_days: 1,
 			..Default::default()
 		});
-		s.record(&entry("x.com.", forwarded("1.1.1.1"), 1.0), Some(1.0));
-		s.record(&entry("y.com.", blocked(), 1.0), None);
+		s.record("x.com", &entry(forwarded("1.1.1.1"), 1.0), Some(1.0));
+		s.record("y.com", &entry(blocked(), 1.0), None);
 		let snap = s.snapshot(10, &ClientMatcher::default());
 		assert_eq!(snap.series.len(), 1);
 		assert_eq!(snap.series[0].total, 2);
@@ -777,8 +781,8 @@ mod tests {
 	fn heavy_hitters_bound_memory_under_high_cardinality() {
 		let s = Stats::new(StatsSettings::default());
 		for i in 0..10_000u32 {
-			let name = format!("h{i}.example.");
-			s.record(&entry(&name, forwarded("u"), 1.0), Some(1.0));
+			let name = format!("h{i}.example");
+			s.record(&name, &entry(forwarded("u"), 1.0), Some(1.0));
 		}
 		assert!(s.state.lock().data.resolved_domains.counts.len() <= TOPK_KEYS);
 	}
@@ -796,12 +800,13 @@ mod tests {
 	fn late_heavy_hitter_still_ranks() {
 		let s = Stats::new(StatsSettings::default());
 		for i in 0..(TOPK_KEYS * 2) {
-			let name = format!("noise{i}.example.");
-			s.record(&entry(&name, forwarded("u"), 1.0), Some(1.0));
+			let name = format!("noise{i}.example");
+			s.record(&name, &entry(forwarded("u"), 1.0), Some(1.0));
 		}
 		for _ in 0..500 {
 			s.record(
-				&entry("late-popular.example.", forwarded("u"), 1.0),
+				"late-popular.example",
+				&entry(forwarded("u"), 1.0),
 				Some(1.0),
 			);
 		}
