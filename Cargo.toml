@@ -77,7 +77,7 @@ arc-swap = "1"
 regex = "1"
 bytes = "1"
 rand = "0.10"
-ipnet = { version = "2", features = ["serde"] }
+ipnet = "2"
 argon2 = "0.6"
 base64 = "0.23"
 percent-encoding = "2"

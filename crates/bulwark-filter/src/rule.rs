@@ -3,7 +3,6 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use ipnet::IpNet;
-use serde::{Deserialize, Serialize};
 
 use crate::glob::Glob;
 
@@ -124,7 +123,7 @@ impl CtagFilter {
 }
 
 /// the response a `$dnsrewrite` (or hosts IP) produces.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RewriteData {
 	/// force an IPv4 answer.
 	A(Ipv4Addr),
@@ -148,7 +147,7 @@ pub enum RewriteData {
 }
 
 /// response codes expressible via `$dnsrewrite=`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RewriteRcode {
 	/// NOERROR, answering with no records.
 	NoError,

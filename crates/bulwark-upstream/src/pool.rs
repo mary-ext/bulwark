@@ -16,7 +16,6 @@ use futures::future::{BoxFuture, Shared};
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::bootstrap::{Bootstrap, SharedBootstrap};
@@ -24,7 +23,7 @@ use crate::connection::{PerQuery, Persistent};
 use crate::doh::DohTransport;
 use crate::doh_h3::H3Dialer;
 use crate::doq::QuicDialer;
-use crate::error::{Result, SharedResult, UpstreamError};
+use crate::error::{Result, UpstreamError};
 use crate::selection::{Selector, Standing};
 use crate::spec::{TransportKind, UpstreamSpec};
 use crate::stream::{TcpDialer, TlsDialer};
@@ -318,7 +317,7 @@ async fn recover(upstream: Weak<Upstream>, outage: u64, mut activity: watch::Rec
 }
 
 /// snapshot of an upstream's health.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct UpstreamStat {
 	/// protocol used to reach the upstream.
 	pub kind: TransportKind,
@@ -352,6 +351,9 @@ pub struct Resolved {
 	/// round-trip time in milliseconds.
 	pub rtt_ms: f64,
 }
+
+/// result of a query that several callers may wait for.
+type SharedResult<T> = std::result::Result<T, Arc<UpstreamError>>;
 
 type ResolveFuture = Shared<BoxFuture<'static, SharedResult<Resolved>>>;
 

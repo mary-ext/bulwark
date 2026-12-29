@@ -9,7 +9,6 @@ repository.workspace = true
 [dependencies]
 bulwark-wire.workspace = true
 regex.workspace = true
-serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 ipnet.workspace = true

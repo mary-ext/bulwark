@@ -42,7 +42,7 @@ rand.workspace = true
 [dev-dependencies]
 # reference codec for mock servers.
 hickory-proto.workspace = true
-tempfile = "3"
+tempfile.workspace = true
 # latency collection in benchmarks.
 parking_lot.workspace = true
 # local TLS roots for benchmarks and tests.

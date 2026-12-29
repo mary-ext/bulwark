@@ -19,7 +19,7 @@
 
 mod domain_map;
 pub mod engine;
-pub mod glob;
+mod glob;
 pub mod list;
 mod parser;
 mod plain;

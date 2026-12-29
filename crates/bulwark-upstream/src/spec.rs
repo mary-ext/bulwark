@@ -3,13 +3,10 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 
-use serde::{Deserialize, Serialize};
-
 use crate::error::UpstreamError;
 
 /// the wire protocol used to reach an upstream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransportKind {
 	/// plain DNS over UDP, with TCP fallback.
 	Udp,
@@ -41,17 +38,6 @@ impl TransportKind {
 			TransportKind::Tls => "tls",
 			TransportKind::Https => "https",
 			TransportKind::Quic => "quic",
-		}
-	}
-
-	/// parse back from [`as_str`](Self::as_str); unknown labels fall back to UDP.
-	pub fn from_label(s: &str) -> Self {
-		match s {
-			"tcp" => TransportKind::Tcp,
-			"tls" => TransportKind::Tls,
-			"https" => TransportKind::Https,
-			"quic" => TransportKind::Quic,
-			_ => TransportKind::Udp,
 		}
 	}
 }
@@ -293,18 +279,5 @@ mod tests {
 		assert_ne!(id("8.8.8.8"), id("8.8.8.8:5353"));
 		assert_ne!(id("https://dns.google/a"), id("https://dns.google/b"));
 		assert_ne!(id("https://dns.google"), id("h3://dns.google"));
-	}
-
-	#[test]
-	fn transport_kind_label_round_trips() {
-		for k in [
-			TransportKind::Udp,
-			TransportKind::Tcp,
-			TransportKind::Tls,
-			TransportKind::Https,
-			TransportKind::Quic,
-		] {
-			assert_eq!(TransportKind::from_label(k.as_str()), k);
-		}
 	}
 }

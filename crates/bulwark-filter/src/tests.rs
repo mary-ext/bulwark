@@ -4,6 +4,7 @@ use bulwark_wire::consts::{TYPE_A, TYPE_AAAA, TYPE_MX, TYPE_PTR, TYPE_TXT};
 
 use crate::engine::Verdict;
 use crate::list::{compile_one, Compiler};
+use crate::model_tests::Random;
 use crate::rule::{ClientInfo, RewriteData, RewriteRcode};
 
 fn ci<'a>() -> ClientInfo<'a> {
@@ -326,7 +327,7 @@ fn comments_and_blank_lines_ignored() {
 #[test]
 fn unsupported_http_modifier_skipped() {
 	let mut c = Compiler::new();
-	let stats = c.add_list(0, "t", "||example.com^$third-party");
+	let stats = c.add_list(0, "||example.com^$third-party");
 	assert_eq!(stats.rules, 0);
 	assert_eq!(stats.unsupported, 1);
 }
@@ -340,8 +341,8 @@ fn case_insensitive_and_trailing_dot() {
 #[test]
 fn multi_list_stats_and_priority() {
 	let mut c = Compiler::new();
-	c.add_list(1, "block", "||example.com^");
-	c.add_list(2, "allow", "@@||shop.example.com^");
+	c.add_list(1, "||example.com^");
+	c.add_list(2, "@@||shop.example.com^");
 	let (engine, stats) = c.build();
 	assert_eq!(stats.len(), 2);
 	assert!(engine.check("ads.example.com", TYPE_A, &ci()).is_blocked());
@@ -351,9 +352,9 @@ fn multi_list_stats_and_priority() {
 #[test]
 fn duplicate_rules_are_deduplicated() {
 	let mut c = Compiler::new();
-	c.add_list(1, "a", "||ads.example.com^\n0.0.0.0 dup.test");
-	c.add_list(2, "b", "||ads.example.com^\n0.0.0.0 dup.test");
-	c.add_list(3, "c", "||ads.example.com^");
+	c.add_list(1, "||ads.example.com^\n0.0.0.0 dup.test");
+	c.add_list(2, "||ads.example.com^\n0.0.0.0 dup.test");
+	c.add_list(3, "||ads.example.com^");
 	let (engine, _) = c.build();
 	assert_eq!(engine.len(), 2);
 	assert!(engine.check("ads.example.com", TYPE_A, &ci()).is_blocked());
@@ -555,7 +556,7 @@ fn hosts_lines_are_plain_however_they_are_spaced() {
 fn read_list_skips_only_undecodable_lines() {
 	let mut c = Compiler::new();
 	let text = b"||a.test^\r\n||b\xFF.test^\n||c.test^";
-	let stats = c.read_list(1, "l", text.as_slice()).unwrap();
+	let stats = c.read_list(1, text.as_slice()).unwrap();
 	assert_eq!((stats.rules, stats.errors), (2, 1));
 	let e = c.build().0;
 	assert!(e.check("a.test", TYPE_A, &ci()).is_blocked());
@@ -563,23 +564,20 @@ fn read_list_skips_only_undecodable_lines() {
 }
 
 #[test]
-fn list_ids_beyond_compact_storage_work() {
+fn large_list_ids_work() {
 	let mut c = Compiler::new();
-	c.add_list(70_000, "big id", "||a.test^\n0.0.0.0 b.test");
+	c.add_list(70_000, "||a.test^\n0.0.0.0 b.test");
 	let e = c.build().0;
 	assert_eq!(blocking_rule(&e, "x.a.test").0, 70_000);
 	assert_eq!(blocking_rule(&e, "b.test").0, 70_000);
 }
 
 #[test]
-fn earliest_of_equal_rules_wins_across_storage_kinds() {
-	// `parent.test` makes compaction move every later plain rule.
+fn earliest_of_equal_rules_wins() {
 	let mut c = Compiler::new();
-	c.add_list(1, "a", "||x.parent.test^\n||y.parent.test^\n||parent.test^");
-	c.add_list(2, "b", "||first.test^$dnstype=A\n||second.test^");
+	c.add_list(2, "||first.test^$dnstype=A\n||second.test^");
 	c.add_list(
 		3,
-		"c",
 		"||first.test^\n||second.test^$dnstype=A\n||last.test^$dnstype=A",
 	);
 	let e = c.build().0;
@@ -618,6 +616,15 @@ fn internationalized_rewrite_target() {
 		e.check("a.test", TYPE_A, &ci()),
 		Verdict::Rewrite { data: RewriteData::Cname(t), .. } if t == "xn--bcher-kva.example"
 	));
+}
+
+#[test]
+fn regexes_are_for_ascii() {
+	let e = compile_one(r"/^(mon|tue)\d{1,2}\.\w{2}\d{1,6}\w{4}\.com$/");
+	assert!(e.check("mon12.ab1234wxyz.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("mon12.ab.com", TYPE_A, &ci()).is_blocked());
+	let e = compile_one("/^Ad.\\.test$/");
+	assert!(e.check("ads.test", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -662,15 +669,6 @@ fn patterns_may_be_for_part_of_a_hostname() {
 	for invalid in [".", "||.", "://", ".a/b^", "-é."] {
 		assert!(compile_one(invalid).is_empty(), "{invalid}");
 	}
-}
-
-#[test]
-fn regexes_are_for_ascii() {
-	let e = compile_one(r"/^(mon|tue)\d{1,2}\.\w{2}\d{1,6}\w{4}\.com$/");
-	assert!(e.check("mon12.ab1234wxyz.com", TYPE_A, &ci()).is_blocked());
-	assert!(!e.check("mon12.ab.com", TYPE_A, &ci()).is_blocked());
-	let e = compile_one("/^Ad.\\.test$/");
-	assert!(e.check("ads.test", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -737,14 +735,10 @@ fn never_panics_on_strange_lists() {
 		"\"",
 		"\0",
 	];
-	let mut seed = 1_u32;
-	let mut next = |limit: usize| {
-		seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-		usize::try_from(seed >> 8).unwrap() % limit
-	};
+	let mut random = Random(1);
 	for _ in 0..200 {
 		let lines: Vec<String> = (0..50)
-			.map(|_| (0..=next(8)).map(|_| parts[next(parts.len())]).collect())
+			.map(|_| (0..=random.below(8)).map(|_| random.pick(&parts)).collect())
 			.collect();
 		let engine = compile_one(&lines.join("\n"));
 		for line in &lines {

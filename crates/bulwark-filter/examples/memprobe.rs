@@ -60,7 +60,7 @@ fn clean(s: &str) -> Option<String> {
 
 fn main() {
 	let mut args = std::env::args().skip(1);
-	let (texts, iters): (Vec<(String, String)>, usize) = match std::env::var("LISTS") {
+	let (texts, iters): (Vec<String>, usize) = match std::env::var("LISTS") {
 		Ok(paths) => {
 			let iters = args
 				.next()
@@ -68,12 +68,7 @@ fn main() {
 				.unwrap_or(5_000_000);
 			let v = paths
 				.split(',')
-				.map(|p| {
-					(
-						p.to_string(),
-						std::fs::read_to_string(p).expect("read list"),
-					)
-				})
+				.map(|p| std::fs::read_to_string(p).expect("read list"))
 				.collect();
 			(v, iters)
 		}
@@ -90,7 +85,7 @@ fn main() {
 			for i in 0..n {
 				text.push_str(&format!("||tracker{i:07}.ads-cdn-segment.example.com^\n"));
 			}
-			(vec![("synthetic".to_string(), text)], iters)
+			(vec![text], iters)
 		}
 	};
 
@@ -98,18 +93,18 @@ fn main() {
 		"size_of::<Rule>()    = {} bytes",
 		std::mem::size_of::<Rule>()
 	);
-	let text_bytes: usize = texts.iter().map(|(_, t)| t.len()).sum();
+	let text_bytes: usize = texts.iter().map(String::len).sum();
 
 	let before = rss_kb();
 	let mut c = Compiler::new();
-	for (i, (name, t)) in texts.iter().enumerate() {
-		c.add_list(i as u32, name, t);
+	for (id, text) in (0..).zip(&texts) {
+		c.add_list(id, text);
 	}
 	let (engine, _stats): (FilterEngine, _) = c.build();
 	const POOL: usize = 4096;
 	let mut samples: Vec<String> = Vec::new();
-	'outer: for (_, t) in &texts {
-		for line in t.lines() {
+	'outer: for text in &texts {
+		for line in text.lines() {
 			if let Some(d) = sample_domain(line) {
 				samples.push(d);
 				if samples.len() >= POOL / 2 {

@@ -4,8 +4,6 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
 
-use serde::{Deserialize, Serialize};
-
 use crate::domain_map::key_bytes;
 use crate::engine::{FilterEngine, SpecialRule};
 use crate::parser::{parse_line, parse_plain, Parsed};
@@ -13,28 +11,16 @@ use crate::plain::{DomainContext, Form, PlainRule, PlainRulesBuilder};
 use crate::rule::{Action, Pattern};
 
 /// per-list statistics gathered while compiling.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct ListStats {
 	/// id passed to [`Compiler::add_list`].
 	pub list_id: u32,
-	/// display name passed to [`Compiler::add_list`].
-	pub name: String,
 	/// total non-empty, non-comment lines that produced rules.
 	pub rules: usize,
 	/// lines skipped because they carried only unsupported (HTTP) modifiers.
 	pub unsupported: usize,
 	/// lines that failed to parse.
 	pub errors: usize,
-}
-
-impl ListStats {
-	fn new(list_id: u32, name: &str) -> Self {
-		Self {
-			list_id,
-			name: name.to_string(),
-			..Default::default()
-		}
-	}
 }
 
 /// accumulates rules from one or more lists, resolves `$badfilter`, and builds a
@@ -58,8 +44,11 @@ impl Compiler {
 	}
 
 	/// parse and add every line of `text` as belonging to list `list_id`.
-	pub fn add_list(&mut self, list_id: u32, name: &str, text: &str) -> ListStats {
-		let mut stats = ListStats::new(list_id, name);
+	pub fn add_list(&mut self, list_id: u32, text: &str) -> ListStats {
+		let mut stats = ListStats {
+			list_id,
+			..Default::default()
+		};
 		for line in text.lines() {
 			self.add_line(line, &mut stats);
 		}
@@ -72,13 +61,11 @@ impl Compiler {
 	/// # Errors
 	///
 	/// returns an error if reading fails, having added the lines before the failure.
-	pub fn read_list(
-		&mut self,
-		list_id: u32,
-		name: &str,
-		mut reader: impl BufRead,
-	) -> io::Result<ListStats> {
-		let mut stats = ListStats::new(list_id, name);
+	pub fn read_list(&mut self, list_id: u32, mut reader: impl BufRead) -> io::Result<ListStats> {
+		let mut stats = ListStats {
+			list_id,
+			..Default::default()
+		};
 		let mut line = Vec::new();
 		let result = loop {
 			line.clear();
@@ -184,6 +171,6 @@ fn plain_from_signature(signature: &str) -> Option<(Form, &str)> {
 /// convenience: compile a single list's text into an engine.
 pub fn compile_one(text: &str) -> FilterEngine {
 	let mut c = Compiler::new();
-	c.add_list(0, "inline", text);
+	c.add_list(0, text);
 	c.build().0
 }

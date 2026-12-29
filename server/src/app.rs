@@ -92,11 +92,11 @@ fn compile_filters(
 	paths: &Paths,
 ) -> (FilterEngine, Vec<(u32, usize)>) {
 	let mut c = Compiler::new();
-	c.add_list(0, "Custom rules", &filtering.custom_rules);
+	c.add_list(0, &filtering.custom_rules);
 	for l in &filtering.lists {
 		if l.enabled {
 			let added = File::open(paths.list_file(l.id))
-				.and_then(|file| c.read_list(l.id, &l.name, BufReader::new(file)));
+				.and_then(|file| c.read_list(l.id, BufReader::new(file)));
 			match added {
 				Ok(_) => {}
 				Err(e) if e.kind() == io::ErrorKind::NotFound => {} // not downloaded yet.

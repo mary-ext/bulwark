@@ -60,12 +60,12 @@ async fn build_filter() -> FilterEngine {
 	let mut compiler = Compiler::new();
 	let mut got_real = false;
 	if let Some(text) = fetch_list(ADGUARD_URL, "adguard_sdns.txt").await {
-		let s = compiler.add_list(1, "AdGuard SDNS Filter", &text);
+		let s = compiler.add_list(1, &text);
 		println!("  AdGuard SDNS Filter: {} rules", s.rules);
 		got_real = true;
 	}
 	if let Some(text) = fetch_list(OISD_URL, "oisd_big.txt").await {
-		let s = compiler.add_list(2, "OISD Big", &text);
+		let s = compiler.add_list(2, &text);
 		println!("  OISD Big: {} rules", s.rules);
 		got_real = true;
 	}
@@ -75,7 +75,7 @@ async fn build_filter() -> FilterEngine {
 		for i in 0..150_000 {
 			text.push_str(&format!("||ads{i}.example{}.com^\n", i % 997));
 		}
-		compiler.add_list(1, "synthetic", &text);
+		compiler.add_list(1, &text);
 	}
 	let t0 = Instant::now();
 	let (engine, _stats) = compiler.build();

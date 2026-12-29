@@ -50,7 +50,7 @@ async fn mock_upstream() -> SocketAddr {
 
 fn build_filter() -> FilterEngine {
 	let mut compiler = Compiler::new();
-	compiler.add_list(0, "custom", "||blocked.test^");
+	compiler.add_list(0, "||blocked.test^");
 	let texts: Vec<String> = match std::env::var("BENCH_LISTS") {
 		Ok(paths) => paths
 			.split(',')
@@ -62,7 +62,7 @@ fn build_filter() -> FilterEngine {
 	};
 	let started = Instant::now();
 	for (id, text) in (1..).zip(&texts) {
-		compiler.add_list(id, "bench", text);
+		compiler.add_list(id, text);
 	}
 	let (engine, _) = compiler.build();
 	println!("compiled {} rules in {:?}", engine.len(), started.elapsed());

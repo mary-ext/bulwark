@@ -10,17 +10,17 @@ use crate::list::Compiler;
 use crate::rule::{ClientInfo, RewriteData};
 
 /// a small deterministic generator (xorshift).
-struct Random(u64);
+pub struct Random(pub u64);
 
 impl Random {
-	fn below(&mut self, limit: usize) -> usize {
+	pub fn below(&mut self, limit: usize) -> usize {
 		self.0 ^= self.0 << 13;
 		self.0 ^= self.0 >> 7;
 		self.0 ^= self.0 << 17;
 		usize::try_from(self.0 % u64::try_from(limit).unwrap()).unwrap()
 	}
 
-	fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+	pub fn pick<T: Copy>(&mut self, items: &[T]) -> T {
 		items[self.below(items.len())]
 	}
 
@@ -242,7 +242,7 @@ fn random_engine(random: &mut Random) -> (FilterEngine, Vec<ModelRule>) {
 				rules.push(rule);
 			}
 		}
-		compiler.add_list(list_id, "random", &text);
+		compiler.add_list(list_id, &text);
 	}
 	rules.retain(|rule| !disabled.contains(&rule.raw()));
 	let kept = rules

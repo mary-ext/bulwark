@@ -1,7 +1,5 @@
 //! upstream errors.
 
-use std::sync::Arc;
-
 use http::StatusCode;
 
 /// errors that can occur talking to an upstream resolver.
@@ -53,7 +51,3 @@ impl From<std::io::Error> for UpstreamError {
 
 /// result of an upstream operation.
 pub type Result<T> = std::result::Result<T, UpstreamError>;
-
-/// shared (cloneable) error used by the single-flight machinery, where one
-/// computed result is handed to many awaiting callers.
-pub type SharedResult<T> = std::result::Result<T, Arc<UpstreamError>>;
