@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use bulwark_config::BlockingMode;
 use bulwark_engine::cache::{CacheSettings, DnsCache};
 use bulwark_engine::clients::ClientMatcher;
@@ -18,7 +20,7 @@ use bulwark_engine::{Engine, EngineState, Ingress};
 use bulwark_filter::engine::FilterEngine;
 use bulwark_filter::list::Compiler;
 use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::A;
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
@@ -299,18 +301,15 @@ async fn mock_doh_h3(delay: Duration, certs: &Certs) -> String {
 				};
 				while let Ok(Some(resolver)) = h3.accept().await {
 					tokio::spawn(async move {
-						let Ok((_req, mut stream)) = resolver.resolve_request().await else {
+						let Ok((req, mut stream)) = resolver.resolve_request().await else {
 							return;
 						};
-						let mut body = Vec::new();
-						while let Ok(Some(mut chunk)) = stream.recv_data().await {
-							while chunk.has_remaining() {
-								let c = chunk.chunk();
-								body.extend_from_slice(c);
-								let n = c.len();
-								chunk.advance(n);
-							}
-						}
+						let body = req
+							.uri()
+							.query()
+							.and_then(|q| q.strip_prefix("dns="))
+							.and_then(|dns| URL_SAFE_NO_PAD.decode(dns).ok())
+							.unwrap_or_default();
 						let reply = respond(&body, delay).await.unwrap_or_default();
 						let resp = http::Response::builder()
 							.status(200)

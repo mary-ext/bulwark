@@ -3,6 +3,8 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use futures::future::BoxFuture;
 use futures::FutureExt;
 use hickory_proto::op::Message;
@@ -24,6 +26,14 @@ const DOH_PIN_TTL: Duration = Duration::from_secs(300);
 /// default Alt-Svc lifetime when the advertisement omits `ma=` (RFC 7838 §3.1).
 const DEFAULT_ALT_SVC_MA: Duration = Duration::from_secs(86_400);
 
+/// time allowed for a negotiated HTTP/3 attempt. shorter than the smallest configurable query
+/// timeout (one second), so a stalled attempt still leaves time to fall back within the query.
+const H3_ATTEMPT_TIMEOUT: Duration = Duration::from_millis(800);
+
+/// how long advertisements are ignored once HTTP/3 fails where h1/h2 works. every h1/h2 response
+/// repeats the advertisement, so without this each fallback would lead straight to another failure.
+const H3_BROKEN_COOLDOWN: Duration = Duration::from_secs(86_400);
+
 /// what an `Alt-Svc` response header tells us about HTTP/3 availability.
 #[derive(Debug, PartialEq, Eq)]
 enum AltSvcH3 {
@@ -39,9 +49,13 @@ enum AltSvcH3 {
 enum H3Mode {
 	/// pinned to HTTP/3 (`force_http3`): no Alt-Svc discovery, no fallback.
 	Forced,
-	/// negotiated: when an advertised HTTP/3 alternative stops being trusted.
-	/// `None` means we have no current advertisement and should use h1/h2.
-	Auto { until: Mutex<Option<Instant>> },
+	/// negotiated: used while advertised and not known to be broken, falling back to h1/h2.
+	Auto {
+		/// when the current advertisement expires, if there is one.
+		advertised_until: Mutex<Option<Instant>>,
+		/// when to consider advertisements again after a failure.
+		broken_until: Mutex<Option<Instant>>,
+	},
 }
 
 /// DNS-over-HTTPS transport, upgrading to HTTP/3 when the server advertises it.
@@ -67,7 +81,8 @@ impl DohTransport {
 			H3Mode::Forced
 		} else {
 			H3Mode::Auto {
-				until: Mutex::new(None),
+				advertised_until: Mutex::new(None),
+				broken_until: Mutex::new(None),
 			}
 		};
 		Self {
@@ -145,29 +160,49 @@ impl DohTransport {
 		let client = self
 			.client_builder(&ips)
 			.http3_prior_knowledge()
+			// a grease frame can trail the request, and servers that have already answered by then
+			// abort the stream, which reqwest reports as a failed request.
+			.http3_send_grease(false)
 			.build()
 			.map_err(http)?;
 		*self.client_h3.lock() = Some((Instant::now(), client.clone()));
 		Ok(client)
 	}
 
-	/// whether an advertised HTTP/3 alternative is still fresh.
-	fn h3_fresh(&self) -> bool {
-		match &self.h3 {
-			H3Mode::Auto { until } => matches!(*until.lock(), Some(t) if t > Instant::now()),
-			H3Mode::Forced => false,
-		}
+	/// whether a negotiated HTTP/3 alternative is advertised and not known to be broken.
+	fn h3_usable(&self) -> bool {
+		let H3Mode::Auto {
+			advertised_until,
+			broken_until,
+		} = &self.h3
+		else {
+			return false;
+		};
+		let now = Instant::now();
+		let advertised = advertised_until.lock().is_some_and(|t| t > now);
+		let broken = broken_until.lock().is_some_and(|t| t > now);
+		advertised && !broken
 	}
 
 	/// updates the learned HTTP/3 alternative.
 	fn learn_alt_svc(&self, decision: AltSvcH3) {
-		let H3Mode::Auto { until } = &self.h3 else {
+		let H3Mode::Auto {
+			advertised_until, ..
+		} = &self.h3
+		else {
 			return;
 		};
 		match decision {
-			AltSvcH3::Found(ma) => *until.lock() = Some(Instant::now() + ma),
-			AltSvcH3::Clear => *until.lock() = None,
+			AltSvcH3::Found(ma) => *advertised_until.lock() = Some(Instant::now() + ma),
+			AltSvcH3::Clear => *advertised_until.lock() = None,
 			AltSvcH3::Absent => {}
+		}
+	}
+
+	/// stops negotiating HTTP/3 for [`H3_BROKEN_COOLDOWN`].
+	fn mark_h3_broken(&self) {
+		if let H3Mode::Auto { broken_until, .. } = &self.h3 {
+			*broken_until.lock() = Some(Instant::now() + H3_BROKEN_COOLDOWN);
 		}
 	}
 
@@ -180,29 +215,45 @@ impl DohTransport {
 			return self.exchange_h3(&client, &body, query).await;
 		}
 
-		if self.h3_fresh() {
+		let mut h3_failed = false;
+		if self.h3_usable() {
 			let client = self.h3().await?;
-			match self.exchange_h3(&client, &body, query).await {
+			let attempt = self.exchange_h3(&client, &body, query);
+			let result = tokio::time::timeout(H3_ATTEMPT_TIMEOUT, attempt)
+				.await
+				.unwrap_or(Err(UpstreamError::Timeout));
+			match result {
 				Ok(msg) => return Ok(msg),
 				Err(e) => {
-					self.learn_alt_svc(AltSvcH3::Clear);
+					h3_failed = true;
 					tracing::debug!(upstream = %self.desc, error = %e, "DoH HTTP/3 failed, falling back to h1/h2");
 				}
 			}
 		}
 
 		let client = self.h12().await?;
-		self.exchange_h12(&client, &body, query).await
+		let msg = self.exchange_h12(&client, &body, query).await?;
+		// if h1/h2 had failed too, the network would be the likelier culprit.
+		if h3_failed {
+			self.mark_h3_broken();
+		}
+		Ok(msg)
 	}
 
 	/// exchanges one query over HTTP/3.
+	///
+	/// uses GET because some servers (Quad9 among them) never answer a POST whose end of stream
+	/// arrives in a later packet than its body, and the client can't control how those are split.
 	async fn exchange_h3(
 		&self,
 		client: &reqwest::Client,
 		body: &[u8],
 		query: &Message,
 	) -> Result<Message> {
-		let request = self.request(client, body).version(reqwest::Version::HTTP_3);
+		let request = client
+			.get(get_url(&self.url, body))
+			.version(reqwest::Version::HTTP_3)
+			.header(reqwest::header::ACCEPT, DNS_MESSAGE);
 		let resp = send(request).await?;
 		read_response(resp, query).await
 	}
@@ -214,7 +265,12 @@ impl DohTransport {
 		body: &[u8],
 		query: &Message,
 	) -> Result<Message> {
-		let resp = send(self.request(client, body)).await?;
+		let request = client
+			.post(&self.url)
+			.header(reqwest::header::CONTENT_TYPE, DNS_MESSAGE)
+			.header(reqwest::header::ACCEPT, DNS_MESSAGE)
+			.body(body.to_vec());
+		let resp = send(request).await?;
 		if let Some(value) = resp
 			.headers()
 			.get(reqwest::header::ALT_SVC)
@@ -224,14 +280,12 @@ impl DohTransport {
 		}
 		read_response(resp, query).await
 	}
+}
 
-	fn request(&self, client: &reqwest::Client, body: &[u8]) -> reqwest::RequestBuilder {
-		client
-			.post(&self.url)
-			.header(reqwest::header::CONTENT_TYPE, DNS_MESSAGE)
-			.header(reqwest::header::ACCEPT, DNS_MESSAGE)
-			.body(body.to_vec())
-	}
+/// builds the GET form of a DoH request (RFC 8484 §4.1).
+fn get_url(url: &str, body: &[u8]) -> String {
+	let separator = if url.contains('?') { '&' } else { '?' };
+	format!("{url}{separator}dns={}", URL_SAFE_NO_PAD.encode(body))
 }
 
 fn http(e: reqwest::Error) -> UpstreamError {
@@ -330,6 +384,18 @@ mod tests {
 		assert_eq!(
 			parse_alt_svc_h3("h3=\":443\""),
 			AltSvcH3::Found(DEFAULT_ALT_SVC_MA)
+		);
+	}
+
+	#[test]
+	fn get_url_encodes_without_padding() {
+		assert_eq!(
+			get_url("https://a.example/dns-query", &[0xfb, 0xff]),
+			"https://a.example/dns-query?dns=-_8"
+		);
+		assert_eq!(
+			get_url("https://a.example/q?token=1", &[0]),
+			"https://a.example/q?token=1&dns=AA"
 		);
 	}
 
