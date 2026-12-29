@@ -26,4 +26,6 @@ pub mod rule;
 mod token;
 
 #[cfg(test)]
+mod model_tests;
+#[cfg(test)]
 mod tests;
