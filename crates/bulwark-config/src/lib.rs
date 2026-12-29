@@ -116,7 +116,7 @@ impl Default for ServerConfig {
 }
 
 /// upstream resolver settings.
-#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct UpstreamsConfig {
 	/// upstream specs, one per line. blank and `#`-prefixed lines are ignored.
 	#[serde(default = "default_upstreams", deserialize_with = "de_upstreams")]

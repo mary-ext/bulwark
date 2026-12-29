@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use bulwark_config::Config;
+use bulwark_config::{Config, FilteringConfig};
 use bulwark_engine::cache::{CacheSettings, DnsCache};
 use bulwark_engine::clients::ClientMatcher;
 use bulwark_engine::querylog::{QueryLog, QueryLogSettings};
@@ -82,16 +82,19 @@ impl AppState {
 }
 
 /// read a filter list's stored text (empty if it doesn't exist yet).
-pub fn read_list_text(paths: &Paths, id: u32) -> String {
+fn read_list_text(paths: &Paths, id: u32) -> String {
 	std::fs::read_to_string(paths.list_file(id)).unwrap_or_default()
 }
 
 /// compile the filter engine from custom rules + enabled lists on disk.
 /// returns the engine plus per-list rule counts (list_id → rule count).
-pub fn compile_filters(cfg: &Config, paths: &Paths) -> (FilterEngine, Vec<(u32, usize)>) {
+fn compile_filters(
+	filtering: &FilteringConfig,
+	paths: &Paths,
+) -> (FilterEngine, Vec<(u32, usize)>) {
 	let mut c = Compiler::new();
-	c.add_list(0, "Custom rules", &cfg.filtering.custom_rules);
-	for l in &cfg.filtering.lists {
+	c.add_list(0, "Custom rules", &filtering.custom_rules);
+	for l in &filtering.lists {
 		if l.enabled {
 			let text = read_list_text(paths, l.id);
 			c.add_list(l.id, &l.name, &text);
@@ -100,6 +103,16 @@ pub fn compile_filters(cfg: &Config, paths: &Paths) -> (FilterEngine, Vec<(u32, 
 	let (engine, stats) = c.build();
 	let counts = stats.iter().map(|s| (s.list_id, s.rules)).collect();
 	(engine, counts)
+}
+
+/// whether both configurations compile to the same rules. a list's text only changes together with
+/// its `last_updated`.
+fn same_rules(a: &FilteringConfig, b: &FilteringConfig) -> bool {
+	let lists = |f: &FilteringConfig| -> Vec<(u32, Option<i64>)> {
+		let enabled = f.lists.iter().filter(|l| l.enabled);
+		enabled.map(|l| (l.id, l.last_updated)).collect()
+	};
+	a.custom_rules == b.custom_rules && lists(a) == lists(b)
 }
 
 /// builds the enabled upstream pool, preserving compatible prior health.
@@ -131,29 +144,17 @@ pub async fn build_pool(cfg: &Config, prev: Option<&UpstreamPool>) -> anyhow::Re
 	Ok(pool)
 }
 
-/// builds engine state, optionally preserving prior pool health.
-///
-/// # Errors
-///
-/// returns an error if the upstream pool cannot be built.
-pub async fn build_engine_state(
-	cfg: &Config,
-	paths: &Paths,
-	prev: Option<&UpstreamPool>,
-) -> anyhow::Result<EngineState> {
-	let (filter, _counts) = compile_filters(cfg, paths);
-	let pool = Arc::new(build_pool(cfg, prev).await?);
-	let clients = Arc::new(ClientMatcher::build(&cfg.clients));
-	Ok(EngineState {
-		filter: Arc::new(filter),
+fn engine_state(cfg: &Config, filter: Arc<FilterEngine>, pool: Arc<UpstreamPool>) -> EngineState {
+	EngineState {
+		filter,
 		pool,
-		clients,
+		clients: Arc::new(ClientMatcher::build(&cfg.clients)),
 		filtering_enabled: cfg.filtering.enabled,
 		blocking_mode: cfg.filtering.blocking_mode,
 		block_v4: cfg.filtering.custom_block_ipv4,
 		block_v6: cfg.filtering.custom_block_ipv6,
 		blocked_ttl: cfg.filtering.blocked_ttl_secs,
-	})
+	}
 }
 
 fn cache_settings(cfg: &Config) -> CacheSettings {
@@ -187,7 +188,9 @@ fn stats_settings(cfg: &Config) -> StatsSettings {
 ///
 /// returns an error if the upstream pool cannot be built.
 pub async fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Engine>> {
-	let state = build_engine_state(cfg, paths, None).await?;
+	let (filter, _counts) = compile_filters(&cfg.filtering, paths);
+	let pool = build_pool(cfg, None).await?;
+	let state = engine_state(cfg, Arc::new(filter), Arc::new(pool));
 	let cache = Arc::new(DnsCache::new(cache_settings(cfg)));
 	cache.set_store_summaries(cfg.query_log.enabled);
 	let log = Arc::new(QueryLog::new(query_log_settings(cfg)));
@@ -195,7 +198,7 @@ pub async fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Eng
 	Ok(Engine::new(state, cache, log, stats))
 }
 
-/// validate, persist, and hot-apply a new configuration.
+/// validate, persist, and hot-apply a new configuration, rebuilding only what it changes.
 ///
 /// # Errors
 ///
@@ -205,18 +208,30 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 	new_cfg.upstreams.normalize();
 	new_cfg.validate().context("config validation")?;
 
-	let (_engine, counts) = compile_filters(&new_cfg, &state.paths);
-	for l in new_cfg.filtering.lists.iter_mut() {
-		if let Some((_, n)) = counts.iter().find(|(id, _)| *id == l.id) {
-			l.rule_count = *n;
-		}
-	}
+	let old_cfg = state.config.read().await.clone();
 
 	// build and persist before changing live state.
-	let engine_state = {
-		let prev_pool = state.engine.pool();
-		build_engine_state(&new_cfg, &state.paths, Some(prev_pool.as_ref())).await?
+	let filter = if same_rules(&old_cfg.filtering, &new_cfg.filtering) {
+		state.engine.filter_snapshot()
+	} else {
+		let (filtering, paths) = (new_cfg.filtering.clone(), state.paths.clone());
+		let (filter, counts) =
+			tokio::task::spawn_blocking(move || compile_filters(&filtering, &paths))
+				.await
+				.context("compiling filters")?;
+		for l in new_cfg.filtering.lists.iter_mut() {
+			if let Some((_, n)) = counts.iter().find(|(id, _)| *id == l.id) {
+				l.rule_count = *n;
+			}
+		}
+		Arc::new(filter)
 	};
+	let pool = if old_cfg.upstreams == new_cfg.upstreams {
+		state.engine.pool()
+	} else {
+		Arc::new(build_pool(&new_cfg, Some(state.engine.pool().as_ref())).await?)
+	};
+	let engine_state = engine_state(&new_cfg, filter, pool);
 	new_cfg.save(&state.paths.config).context("saving config")?;
 	state.engine.swap_state(engine_state);
 
