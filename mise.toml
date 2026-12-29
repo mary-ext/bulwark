@@ -63,5 +63,10 @@ hide = true
 run = "pnpm check"
 
 [tasks.fmt]
-description = "Format all Rust code."
-run = "cargo fmt --all"
+description = "Format Rust (rustfmt) and the web app (oxfmt)."
+run = ["cargo fmt --all", "mise run fmt-web"]
+
+[tasks.fmt-web]
+dir = "web"
+hide = true
+run = "pnpm fmt"

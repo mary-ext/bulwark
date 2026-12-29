@@ -1,17 +1,17 @@
 // oazapfts error helpers.
 
-import { HttpError } from "@oazapfts/runtime";
+import { HttpError } from '@oazapfts/runtime';
 
-/** Checks an oazapfts HTTP status. */
-export function isStatus(e: unknown, status: number): boolean {
-  return e instanceof HttpError && e.status === status;
-}
+/** checks an oazapfts HTTP status. */
+export const isStatus = (e: unknown, status: number): boolean => {
+	return e instanceof HttpError && e.status === status;
+};
 
-/** Extracts an API error message or returns `fallback`. */
-export function errMsg(e: unknown, fallback: string): string {
-  if (e instanceof HttpError) {
-    const data = e.data as { error?: string } | undefined;
-    return data?.error ?? fallback;
-  }
-  return fallback;
-}
+/** extracts an API error message or returns `fallback`. */
+export const errMsg = (e: unknown, fallback: string): string => {
+	if (e instanceof HttpError) {
+		const data = e.data as { error?: string } | undefined;
+		return data?.error ?? fallback;
+	}
+	return fallback;
+};

@@ -1,14 +1,14 @@
-// Shared reactive media queries.
+// shared reactive media queries.
 
 class MediaQuery {
-  matches = $state(false);
+	matches = $state(false);
 
-  constructor(query: string) {
-    const mql = window.matchMedia(query);
-    this.matches = mql.matches;
-    mql.addEventListener("change", (e) => (this.matches = e.matches));
-  }
+	constructor(query: string) {
+		const mql = window.matchMedia(query);
+		this.matches = mql.matches;
+		mql.addEventListener('change', (e) => (this.matches = e.matches));
+	}
 }
 
-/** Mobile layout breakpoint. */
-export const isMobile = new MediaQuery("(max-width: 768px)");
+/** mobile layout breakpoint. */
+export const isMobile = new MediaQuery('(max-width: 768px)');
