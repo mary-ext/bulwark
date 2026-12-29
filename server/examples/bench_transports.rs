@@ -131,12 +131,15 @@ fn generate_certs() -> Certs {
 	}
 }
 fn server_tls(certs: &Certs, alpn: &[&[u8]], tls13_only: bool) -> rustls::ServerConfig {
-	let builder = if tls13_only {
-		rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+	let versions = if tls13_only {
+		&[&rustls::version::TLS13]
 	} else {
-		rustls::ServerConfig::builder()
+		rustls::DEFAULT_VERSIONS
 	};
-	let mut cfg = builder
+	let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+	let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
+		.with_protocol_versions(versions)
+		.expect("provider supports the protocol versions")
 		.with_no_client_auth()
 		.with_single_cert(certs.chain.clone(), certs.key.clone_key())
 		.expect("server cert");
@@ -558,7 +561,6 @@ async fn main() {
 			.with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
 			.init();
 	}
-	let _ = rustls::crypto::ring::default_provider().install_default();
 
 	println!("== Bulwark per-transport benchmark ==");
 	println!("  queries/measurement={n}  concurrency={concurrency}  upstream_delay={delay:?}");

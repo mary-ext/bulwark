@@ -20,11 +20,13 @@ use tokio::net::{TcpListener, UdpSocket};
 use tokio_rustls::TlsAcceptor;
 
 fn tls_acceptor() -> TlsAcceptor {
-	let _ = rustls::crypto::ring::default_provider().install_default();
 	let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
 	add_trust_root(cert.cert.der().clone());
 	let key = PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
-	let mut config = rustls::ServerConfig::builder()
+	let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+	let mut config = rustls::ServerConfig::builder_with_provider(provider)
+		.with_safe_default_protocol_versions()
+		.unwrap()
 		.with_no_client_auth()
 		.with_single_cert(vec![cert.cert.der().clone()], key)
 		.unwrap();

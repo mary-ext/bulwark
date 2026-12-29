@@ -51,7 +51,7 @@ tikv-jemalloc-ctl = "0.6"
 # local TLS roots for benchmarks and tests.
 bulwark-upstream = { workspace = true, features = ["test-trust-roots"] }
 # mock certificates.
-rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
 # mock TLS and QUIC servers.
 rustls.workspace = true
 rustls-pki-types.workspace = true
