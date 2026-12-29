@@ -6,9 +6,10 @@ use std::io::{self, BufRead};
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain_map::key_bytes;
 use crate::engine::{FilterEngine, SpecialRule};
 use crate::parser::{parse_line, parse_plain, Parsed};
-use crate::plain::{Form, PlainRule, PlainRules};
+use crate::plain::{DomainContext, Form, PlainRule, PlainRulesBuilder};
 use crate::rule::{Action, Pattern};
 
 /// per-list statistics gathered while compiling.
@@ -40,7 +41,9 @@ impl ListStats {
 /// [`FilterEngine`].
 #[derive(Default)]
 pub struct Compiler {
-	plain: PlainRules,
+	/// number of rules read so far, which orders the kept ones.
+	rules_read: u32,
+	plain: PlainRulesBuilder,
 	special: Vec<SpecialRule>,
 	/// signature of each rule in `special`, with its index.
 	signatures: HashMap<String, usize>,
@@ -93,15 +96,15 @@ impl Compiler {
 	}
 
 	fn add_line(&mut self, line: &str, stats: &mut ListStats) {
-		// ids too large for compact storage take the slow path.
-		let compact_id = u16::try_from(stats.list_id).ok();
-		if let (Some(list_id), Some((form, domain))) = (compact_id, parse_plain(line)) {
+		if let Some((form, domain)) = parse_plain(line) {
 			stats.rules += 1;
-			self.plain.insert(PlainRule {
-				list_id,
+			let rule = PlainRule {
+				list_id: stats.list_id,
 				form,
 				domain,
-			});
+			};
+			self.plain.insert(self.rules_read, rule);
+			self.rules_read += 1;
 			return;
 		}
 		match parse_line(line) {
@@ -117,8 +120,9 @@ impl Compiler {
 						self.special.push(SpecialRule {
 							list_id: stats.list_id,
 							rule: r.rule,
-							plain_offset: self.plain.next_offset(),
+							order: self.rules_read,
 						});
+						self.rules_read += 1;
 					}
 				}
 			}
@@ -131,17 +135,13 @@ impl Compiler {
 	/// builds an engine after applying `$badfilter` and deduplication.
 	pub fn build(self) -> (FilterEngine, Vec<ListStats>) {
 		let Compiler {
-			mut plain,
+			plain,
 			special,
 			signatures,
 			badfilter_sigs,
 			stats,
+			..
 		} = self;
-		for signature in &badfilter_sigs {
-			if let Some((form, domain)) = plain_from_signature(signature) {
-				plain.remove(form, domain);
-			}
-		}
 		let disabled: HashSet<usize> = badfilter_sigs
 			.iter()
 			.filter_map(|signature| signatures.get(signature).copied())
@@ -154,26 +154,24 @@ impl Compiler {
 			.map(|(_, rule)| rule)
 			.collect();
 
-		let rewritten: HashSet<String> = special
+		let mut contexts: HashMap<Vec<u8>, DomainContext> = HashMap::new();
+		for (form, domain) in badfilter_sigs
 			.iter()
-			.filter(|r| matches!(r.rule.action, Action::Rewrite(_)))
-			.filter_map(|r| match &r.rule.pattern {
-				Pattern::Exact(domain) | Pattern::Subdomain(domain) => Some(domain.clone()),
-				Pattern::Wildcard(_) | Pattern::Regex(_) => None,
-			})
-			.collect();
-
-		// keep special rules ordered among the plain rules that move.
-		let mut unmoved = 0;
-		let plain = plain.compact(&rewritten, |from, to| {
-			while let Some(rule) = special.get_mut(unmoved).filter(|r| r.plain_offset <= from) {
-				rule.plain_offset = to;
-				unmoved += 1;
-			}
-		});
-		for rule in &mut special[unmoved..] {
-			rule.plain_offset = plain.next_offset();
+			.filter_map(|signature| plain_from_signature(signature))
+		{
+			let context = contexts.entry(key_bytes(domain).collect()).or_default();
+			context.disabled.push(form);
 		}
+		for SpecialRule { rule, .. } in &special {
+			if let Pattern::Exact(domain) | Pattern::Subdomain(domain) = &rule.pattern {
+				let context = contexts.entry(key_bytes(domain).collect()).or_default();
+				context.is_special = true;
+				context.is_rewritten |= matches!(rule.action, Action::Rewrite(_));
+			}
+		}
+		let (plain, contested) = plain.build(&contexts);
+		special.extend(contested);
+		special.sort_unstable_by_key(|rule| rule.order);
 		(FilterEngine::new(plain, special), stats)
 	}
 }

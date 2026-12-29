@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+mod domain_map;
 pub mod engine;
 pub mod glob;
 pub mod list;

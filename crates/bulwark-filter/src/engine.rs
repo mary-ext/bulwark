@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use regex::{RegexSet, RegexSetBuilder};
 
-use crate::plain::{parents, PlainRules};
+use crate::plain::{Form, PlainRule, PlainRules};
 use crate::rule::{Action, ClientInfo, Pattern, RewriteData, Rule};
 use crate::token::{for_each_query_token, tokenize_pattern_safe};
 
@@ -58,9 +58,8 @@ pub(crate) struct SpecialRule {
 	pub list_id: u32,
 	/// the parsed rule.
 	pub rule: Rule,
-	/// [`PlainRules`] offset at which a plain rule would have been inserted instead, ordering this
-	/// rule among them.
-	pub plain_offset: u32,
+	/// position among all rules in source order.
+	pub order: u32,
 }
 
 /// wildcard rules indexed by the rarest word that a matching name must contain.
@@ -159,18 +158,26 @@ struct Precedence {
 	priority: Reverse<u32>,
 	/// labels between the query name and the rule's domain, so that closer matches win.
 	distance: usize,
-	/// source order.
-	plain_offset: u32,
 	hit: Hit,
 }
 
-/// a matching rule. of a plain and a special rule at the same offset, the special one came first.
+/// a matching rule. plain and special rules never have the same domain, so only the order of special
+/// ones, which is their source order, decides anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Hit {
 	/// index into the special rules.
 	Special(u32),
-	/// a plain rule, identified by the offset it is ordered by.
-	Plain,
+	/// the plain rule for the last `domain_len` bytes of the name.
+	Plain {
+		list_id: u32,
+		form: Form,
+		domain_len: usize,
+	},
+}
+
+/// the parent domains of `domain`, nearest first.
+fn parents(domain: &str) -> impl Iterator<Item = &str> {
+	std::iter::successors(Some(domain), |d| d.split_once('.').map(|(_, rest)| rest)).skip(1)
 }
 
 /// returns true if `domain` equals `base` or is a subdomain of it.
@@ -246,31 +253,32 @@ impl FilterEngine {
 				best = Some(candidate);
 			}
 		};
-		let plain = |plain_offset: u32, distance: usize| Precedence {
-			priority: Reverse(1),
-			distance,
-			plain_offset,
-			hit: Hit::Plain,
-		};
 		let special = |id: u32, distance: usize| {
 			let r = &self.special[id as usize];
 			applicable(&r.rule, domain, rtype, client).then(|| Precedence {
 				priority: Reverse(r.rule.priority()),
 				distance,
-				plain_offset: r.plain_offset,
 				hit: Hit::Special(id),
 			})
 		};
 
+		if let Some(rule) = self.plain.find(domain) {
+			let labels = domain[..domain.len() - rule.domain.len()]
+				.matches('.')
+				.count();
+			consider(Precedence {
+				priority: Reverse(1),
+				distance: if rule.form.is_exact() { 0 } else { labels + 1 },
+				hit: Hit::Plain {
+					list_id: rule.list_id,
+					form: rule.form,
+					domain_len: rule.domain.len(),
+				},
+			});
+		}
+
 		// exact matches are the closest, then the name itself and its parents.
 		for (distance, suffix) in (1..).zip(std::iter::once(domain).chain(parents(domain))) {
-			let found = self.plain.find(suffix);
-			if let Some(offset) = found.exact.filter(|_| distance == 1) {
-				consider(plain(offset, 0));
-			}
-			if let Some(offset) = found.subdomain {
-				consider(plain(offset, distance));
-			}
 			for &id in self.by_domain.get(suffix).into_iter().flatten() {
 				let distance = match self.special[id as usize].rule.pattern {
 					Pattern::Exact(_) if distance == 1 => 0,
@@ -314,10 +322,18 @@ impl FilterEngine {
 			return Verdict::Allow { rule: None };
 		};
 		let id = match best.hit {
-			Hit::Plain => {
-				let rule = self.plain.get(best.plain_offset);
+			Hit::Plain {
+				list_id,
+				form,
+				domain_len,
+			} => {
+				let rule = PlainRule {
+					list_id,
+					form,
+					domain: &domain[domain.len() - domain_len..],
+				};
 				return Verdict::Block(MatchInfo {
-					list_id: rule.list_id.into(),
+					list_id,
 					rule: rule.raw(),
 				});
 			}

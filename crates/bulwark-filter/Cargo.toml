@@ -10,7 +10,6 @@ repository.workspace = true
 bulwark-wire.workspace = true
 regex.workspace = true
 ahash.workspace = true
-hashbrown.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
