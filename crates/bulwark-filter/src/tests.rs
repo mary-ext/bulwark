@@ -506,3 +506,75 @@ fn many_regex_fallback_rules_match_across_chunks() {
 	assert!(e.check("ads599.example.com", "A", &ci()).is_blocked());
 	assert!(!e.check("safe.example.com", "A", &ci()).is_blocked());
 }
+
+fn blocking_rule(engine: &crate::engine::FilterEngine, domain: &str) -> (u32, String) {
+	match engine.check(domain, "A", &ci()) {
+		Verdict::Block(info) => (info.list_id, info.rule),
+		other => panic!("expected {domain} to be blocked, got {other:?}"),
+	}
+}
+
+#[test]
+fn plain_rules_report_their_source_line() {
+	let e = compile_one("||a.test^\nb.test\n0.0.0.0 c.test\n127.0.0.1 d.test\n||UPPER.test^");
+	for (domain, rule) in [
+		("x.a.test", "||a.test^"),
+		("b.test", "b.test"),
+		("c.test", "0.0.0.0 c.test"),
+		("d.test", "127.0.0.1 d.test"),
+		("upper.test", "||UPPER.test^"),
+	] {
+		assert_eq!(blocking_rule(&e, domain).1, rule);
+	}
+}
+
+#[test]
+fn hosts_lines_are_plain_however_they_are_spaced() {
+	let text = "0.0.0.0\ta.test\n127.0.0.1   b.test # why\n0.0.0.0 c.test d.test\n0.0.0.0 # none";
+	let e = compile_one(text);
+	for (domain, rule) in [
+		("a.test", "0.0.0.0 a.test"),
+		("b.test", "127.0.0.1 b.test"),
+		("d.test", "0.0.0.0 d.test"),
+	] {
+		assert_eq!(blocking_rule(&e, domain).1, rule);
+	}
+	assert_eq!(e.len(), 4);
+	assert_eq!(e.mem_report().1, 2, "only the line with two names is special");
+}
+
+#[test]
+fn list_ids_beyond_compact_storage_work() {
+	let mut c = Compiler::new();
+	c.add_list(70_000, "big id", "||a.test^\n0.0.0.0 b.test");
+	let e = c.build().0;
+	assert_eq!(blocking_rule(&e, "x.a.test").0, 70_000);
+	assert_eq!(blocking_rule(&e, "b.test").0, 70_000);
+}
+
+#[test]
+fn earliest_of_equal_rules_wins_across_storage_kinds() {
+	// `parent.test` makes compaction move every later plain rule.
+	let mut c = Compiler::new();
+	c.add_list(1, "a", "||x.parent.test^\n||y.parent.test^\n||parent.test^");
+	c.add_list(2, "b", "||first.test^$dnstype=A\n||second.test^");
+	c.add_list(
+		3,
+		"c",
+		"||first.test^\n||second.test^$dnstype=A\n||last.test^$dnstype=A",
+	);
+	let e = c.build().0;
+	assert_eq!(blocking_rule(&e, "first.test").0, 2);
+	assert_eq!(blocking_rule(&e, "second.test").0, 2);
+	assert_eq!(blocking_rule(&e, "last.test").0, 3);
+}
+
+#[test]
+fn closest_domain_wins_among_equal_priorities() {
+	let e = compile_one("||example.test^$dnsrewrite=1.1.1.1\n||deep.example.test^");
+	assert!(e.check("deep.example.test", "A", &ci()).is_blocked());
+	assert!(matches!(
+		e.check("example.test", "A", &ci()),
+		Verdict::Rewrite { .. }
+	));
+}

@@ -73,6 +73,7 @@ regex = "1"
 lru = "0.19"
 bytes = "1"
 ahash = "0.8"
+hashbrown = { version = "0.17", default-features = false }
 rand = "0.10"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 ipnet = { version = "2", features = ["serde"] }

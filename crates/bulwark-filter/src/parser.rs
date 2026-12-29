@@ -2,8 +2,10 @@
 
 use std::net::IpAddr;
 
-use regex::{Regex, RegexBuilder};
+use regex::RegexBuilder;
 
+use crate::glob::{Anchors, Glob, Start};
+use crate::plain::Form;
 use crate::rule::{
 	Action, BuildRule, ClientFilter, ClientMatch, CtagFilter, DnsTypeFilter, Pattern, RewriteData,
 	RewriteRcode, Rule, RuleMods,
@@ -14,14 +16,6 @@ const MAX_REGEX_LEN: usize = 1000;
 
 /// maximum compiled size of one regex.
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
-
-/// compiles a regex under the shared size limit.
-fn compile_regex(src: &str) -> Result<Regex, ParseError> {
-	RegexBuilder::new(src)
-		.size_limit(REGEX_SIZE_LIMIT)
-		.build()
-		.map_err(|e| ParseError::Regex(e.to_string()))
-}
 
 // #region lines
 
@@ -124,6 +118,18 @@ fn is_dns_hostname(d: &str) -> bool {
 		})
 }
 
+/// parses a line that is just a plain domain block, as nearly every line of a blocklist is, without
+/// allocating. other lines return `None` and need [`parse_line`].
+pub fn parse_plain(line: &str) -> Option<(Form, &str)> {
+	let (form, domain) = Form::split(line.trim());
+	let last_label = domain.rsplit('.').next()?;
+	// IP literals match exactly however they are written.
+	let is_domain = is_dns_hostname(domain) && !last_label.bytes().all(|c| c.is_ascii_digit());
+	let is_lowercase = !domain.bytes().any(|c| c.is_ascii_uppercase());
+	let is_noise = form.is_exact() && HOSTS_NOISE.contains(&domain);
+	(is_domain && is_lowercase && !is_noise).then_some((form, domain))
+}
+
 /// parse one line into zero or more rules.
 ///
 /// # Errors
@@ -197,8 +203,6 @@ fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
 		};
 		rules.push(BuildRule {
 			rule: Rule {
-				id: 0,
-				list_id: 0,
 				raw: format!("{first} {host}"),
 				action,
 				pattern: Pattern::Exact(domain.clone()),
@@ -206,7 +210,6 @@ fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
 			},
 			badfilter: false,
 			signature: format!("hosts|{domain}|{}", if block { "block" } else { "rewrite" }),
-			index_tokens: Vec::new(),
 		});
 	}
 	Some(rules)
@@ -247,7 +250,7 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 
 	let signature = make_signature(action, pattern_str, mods_str);
 
-	let (pattern, index_tokens) = parse_pattern(pattern_str)?;
+	let pattern = parse_pattern(pattern_str)?;
 	let mut badfilter = false;
 	let mut m = RuleMods::default();
 
@@ -294,8 +297,6 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 
 	let rule = BuildRule {
 		rule: Rule {
-			id: 0,
-			list_id: 0,
 			raw: line.to_string(),
 			action,
 			pattern,
@@ -307,7 +308,6 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 		},
 		badfilter,
 		signature,
-		index_tokens,
 	};
 
 	Ok(Parsed::Rules(vec![rule]))
@@ -333,8 +333,7 @@ fn make_signature(action: Action, pattern: &str, mods: Option<&str>) -> String {
 	)
 }
 
-/// parses a pattern and its safe reverse-index tokens.
-fn parse_pattern(p: &str) -> Result<(Pattern, Vec<u32>), ParseError> {
+fn parse_pattern(p: &str) -> Result<Pattern, ParseError> {
 	if p.starts_with('/') && p.ends_with('/') && p.len() >= 2 {
 		let inner = &p[1..p.len() - 1];
 		if inner.len() > MAX_REGEX_LEN {
@@ -343,17 +342,24 @@ fn parse_pattern(p: &str) -> Result<(Pattern, Vec<u32>), ParseError> {
 				inner.len()
 			)));
 		}
-		let re = compile_regex(&format!("(?i){inner}"))?;
-		return Ok((Pattern::Regex(re), Vec::new()));
+		let source = format!("(?i){inner}");
+		RegexBuilder::new(&source)
+			.size_limit(REGEX_SIZE_LIMIT)
+			.build()
+			.map_err(|e| ParseError::Regex(e.to_string()))?;
+		return Ok(Pattern::Regex(source));
 	}
 
 	let mut s = p;
-	let mut anchors = Anchors::default();
+	let mut anchors = Anchors {
+		start: Start::Anywhere,
+		end: false,
+	};
 	if let Some(rest) = s.strip_prefix("||") {
-		anchors.subdomain = true;
+		anchors.start = Start::Label;
 		s = rest;
 	} else if let Some(rest) = s.strip_prefix('|') {
-		anchors.start = true;
+		anchors.start = Start::Hostname;
 		s = rest;
 	}
 	if let Some(rest) = s.strip_suffix('^') {
@@ -366,13 +372,14 @@ fn parse_pattern(p: &str) -> Result<(Pattern, Vec<u32>), ParseError> {
 	let s = s.trim_end_matches('^'); // tolerate stray separators
 
 	if s.contains('*') || s.contains('^') {
-		let re = build_wildcard_regex(s, anchors)?;
-		let tokens = crate::token::tokenize_pattern_safe(&s.to_ascii_lowercase());
-		return Ok((Pattern::Wildcard(re), tokens));
+		return Ok(Pattern::Wildcard(Glob::new(
+			&s.to_ascii_lowercase(),
+			anchors,
+		)));
 	}
 
 	if let Some(ip) = ip_literal(s) {
-		return Ok((Pattern::Exact(ip), Vec::new()));
+		return Ok(Pattern::Exact(ip));
 	}
 
 	let domain = norm_domain(s);
@@ -382,47 +389,11 @@ fn parse_pattern(p: &str) -> Result<(Pattern, Vec<u32>), ParseError> {
 	if !is_dns_hostname(&domain) {
 		return Err(ParseError::Invalid(format!("not a DNS hostname: {domain}")));
 	}
-	if anchors.start {
-		Ok((Pattern::Exact(domain), Vec::new()))
+	if anchors.start == Start::Hostname {
+		Ok(Pattern::Exact(domain))
 	} else {
-		Ok((Pattern::Subdomain(domain), Vec::new()))
+		Ok(Pattern::Subdomain(domain))
 	}
-}
-
-/// where an AdBlock pattern is pinned to the hostname.
-#[derive(Debug, Clone, Copy, Default)]
-struct Anchors {
-	/// `||`: the start of the hostname or of any label.
-	subdomain: bool,
-	/// `|` prefix: the start of the hostname.
-	start: bool,
-	/// `^` or `|` suffix: the end of the hostname.
-	end: bool,
-}
-
-/// compiles an AdBlock wildcard pattern to a hostname regex.
-fn build_wildcard_regex(body: &str, anchors: Anchors) -> Result<Regex, ParseError> {
-	let mut re = String::from("(?i)");
-	if anchors.subdomain {
-		re.push_str("(?:^|\\.)");
-	} else if anchors.start {
-		re.push('^');
-	}
-	for ch in body.chars() {
-		match ch {
-			'*' => re.push_str(".*"),
-			'^' => re.push_str("(?:[^a-z0-9._-]|$)"),
-			c if "\\.+?()[]{}|$".contains(c) => {
-				re.push('\\');
-				re.push(c);
-			}
-			c => re.push(c),
-		}
-	}
-	if anchors.end {
-		re.push('$');
-	}
-	compile_regex(&re)
 }
 
 // #endregion

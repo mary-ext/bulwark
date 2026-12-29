@@ -1,12 +1,13 @@
 //! filter-list compilation.
 
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::FilterEngine;
-use crate::parser::{parse_line, Parsed};
-use crate::rule::{Action, BuildRule, Pattern};
+use crate::engine::{FilterEngine, SpecialRule};
+use crate::parser::{parse_line, parse_plain, Parsed};
+use crate::plain::{Form, PlainRule, PlainRules};
 
 /// per-list statistics gathered while compiling.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -27,7 +28,10 @@ pub struct ListStats {
 /// [`FilterEngine`].
 #[derive(Default)]
 pub struct Compiler {
-	rules: Vec<BuildRule>,
+	plain: PlainRules,
+	special: Vec<SpecialRule>,
+	/// signature of each rule in `special`, with its index.
+	signatures: HashMap<String, usize>,
 	badfilter_sigs: HashSet<String>,
 	stats: Vec<ListStats>,
 }
@@ -45,17 +49,34 @@ impl Compiler {
 			name: name.to_string(),
 			..Default::default()
 		};
+		// ids too large for compact storage take the slow path.
+		let compact_id = u16::try_from(list_id).ok();
 		for line in text.lines() {
+			if let (Some(list_id), Some((form, domain))) = (compact_id, parse_plain(line)) {
+				stats.rules += 1;
+				self.plain.insert(PlainRule {
+					list_id,
+					form,
+					domain,
+				});
+				continue;
+			}
 			match parse_line(line) {
 				Ok(Parsed::Rules(rules)) => {
-					for mut rule in rules {
-						rule.rule.list_id = list_id;
-						if rule.badfilter {
-							self.badfilter_sigs.insert(rule.signature.clone());
+					for r in rules {
+						if r.badfilter {
+							self.badfilter_sigs.insert(r.signature);
 							continue;
 						}
 						stats.rules += 1;
-						self.rules.push(rule);
+						if let Entry::Vacant(slot) = self.signatures.entry(r.signature) {
+							slot.insert(self.special.len());
+							self.special.push(SpecialRule {
+								list_id,
+								rule: r.rule,
+								plain_offset: self.plain.next_offset(),
+							});
+						}
 					}
 				}
 				Ok(Parsed::Ignored) => {}
@@ -70,70 +91,47 @@ impl Compiler {
 	/// builds an engine after applying `$badfilter` and deduplication.
 	pub fn build(self) -> (FilterEngine, Vec<ListStats>) {
 		let Compiler {
-			rules,
+			mut plain,
+			special,
+			signatures,
 			badfilter_sigs,
 			stats,
 		} = self;
-		let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-		let active: Vec<BuildRule> = rules
-			.into_iter()
-			.filter(|r| !badfilter_sigs.contains(&r.signature))
-			.filter(|r| seen.insert(r.signature.clone()))
-			.collect();
-		(FilterEngine::from_rules(prune_redundant(active)), stats)
-	}
-}
-
-/// drops plain blocks covered by an unmodified ancestor subdomain block.
-fn prune_redundant(mut rules: Vec<BuildRule>) -> Vec<BuildRule> {
-	let subsumers: HashSet<&str> = rules
-		.iter()
-		.filter_map(|br| {
-			if br.rule.action == Action::Block && br.rule.mods.is_none() {
-				if let Pattern::Subdomain(d) = &br.rule.pattern {
-					return Some(d.as_str());
-				}
+		for signature in &badfilter_sigs {
+			if let Some((form, domain)) = plain_from_signature(signature) {
+				plain.remove(form, domain);
 			}
-			None
-		})
-		.collect();
-	if subsumers.is_empty() {
-		return rules;
+		}
+		let disabled: HashSet<usize> = badfilter_sigs
+			.iter()
+			.filter_map(|signature| signatures.get(signature).copied())
+			.collect();
+		drop(signatures);
+		let mut special: Vec<SpecialRule> = special
+			.into_iter()
+			.enumerate()
+			.filter(|(index, _)| !disabled.contains(index))
+			.map(|(_, rule)| rule)
+			.collect();
+
+		// keep special rules ordered among the plain rules that move.
+		let mut unmoved = 0;
+		let plain = plain.compact(|from, to| {
+			while let Some(rule) = special.get_mut(unmoved).filter(|r| r.plain_offset <= from) {
+				rule.plain_offset = to;
+				unmoved += 1;
+			}
+		});
+		for rule in &mut special[unmoved..] {
+			rule.plain_offset = plain.next_offset();
+		}
+		(FilterEngine::new(plain, special), stats)
 	}
-	let keep: Vec<bool> = rules
-		.iter()
-		.map(|br| !is_redundant(br, &subsumers))
-		.collect();
-	drop(subsumers);
-	let mut i = 0;
-	rules.retain(|_| {
-		let k = keep[i];
-		i += 1;
-		k
-	});
-	rules
 }
 
-fn is_redundant(br: &BuildRule, subsumers: &HashSet<&str>) -> bool {
-	if br.rule.action != Action::Block || br.rule.mods.is_some() {
-		return false;
-	}
-	let (d, include_self) = match &br.rule.pattern {
-		Pattern::Subdomain(d) => (d.as_str(), false),
-		Pattern::Exact(d) => (d.as_str(), true),
-		_ => return false,
-	};
-	if include_self && subsumers.contains(d) {
-		return true;
-	}
-	let mut rest = d;
-	while let Some(idx) = rest.find('.') {
-		rest = &rest[idx + 1..];
-		if subsumers.contains(rest) {
-			return true;
-		}
-	}
-	false
+/// the plain rule that a `$badfilter` signature disables, if it is one.
+fn plain_from_signature(signature: &str) -> Option<(Form, &str)> {
+	parse_plain(signature.strip_suffix("|$")?)
 }
 
 /// convenience: compile a single list's text into an engine.

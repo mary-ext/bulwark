@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 regex.workspace = true
 ahash.workspace = true
+hashbrown.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
@@ -18,8 +19,6 @@ ipnet.workspace = true
 serde_json.workspace = true
 # match the production allocator in memory probes.
 tikv-jemallocator = "0.8"
-# FST experiment.
-fst = "0.4"
 # allocator telemetry.
 tikv-jemalloc-ctl = "0.8"
 

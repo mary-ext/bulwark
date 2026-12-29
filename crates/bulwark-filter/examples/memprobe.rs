@@ -150,14 +150,12 @@ fn main() {
 		"retained / rule      = {:.0} bytes",
 		(after.saturating_sub(before)) as f64 * 1024.0 / n as f64
 	);
-	println!("---- composition (B/rule) ----");
-	for (label, bytes) in engine.mem_report() {
-		println!("  {label:14} = {:.1}", bytes as f64 / n as f64);
-	}
-	println!("---- scan structure (rule counts) ----");
-	for (label, count) in engine.scan_report() {
-		println!("  {label:20} = {count}");
-	}
+	let (plain_bytes, special) = engine.mem_report();
+	println!(
+		"plain rules          = {:.1} MiB",
+		plain_bytes as f64 / 1048576.0
+	);
+	println!("other rules          = {special}");
 	let queries: Vec<String> = (0..POOL)
 		.map(|j| {
 			if j & 1 == 0 && !samples.is_empty() {

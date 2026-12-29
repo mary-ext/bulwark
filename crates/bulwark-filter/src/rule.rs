@@ -3,8 +3,9 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use ipnet::IpNet;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
+
+use crate::glob::Glob;
 
 /// what a rule does when it matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,21 +26,10 @@ pub enum Pattern {
 	Subdomain(String),
 	/// matches only the exact domain (hosts-file entries, fully-anchored rules).
 	Exact(String),
-	/// a wildcard pattern compiled to a regex (`*.example.org`, `ads.*`).
-	Wildcard(Regex),
-	/// a user-supplied regex rule (`/regexp/`).
-	Regex(Regex),
-}
-
-impl Pattern {
-	/// returns the indexable domain for exact and subdomain patterns.
-	pub fn index_key(&self) -> Option<(&str, bool)> {
-		match self {
-			Pattern::Subdomain(d) => Some((d.as_str(), true)),
-			Pattern::Exact(d) => Some((d.as_str(), false)),
-			_ => None,
-		}
-	}
+	/// a wildcard pattern (`*.example.org`, `ads.*`).
+	Wildcard(Glob),
+	/// source of a user-supplied regex rule (`/regexp/`), known to compile.
+	Regex(String),
 }
 
 /// a DNS record type filter from `$dnstype=A|AAAA` (with optional `~` negation).
@@ -206,20 +196,16 @@ impl RuleMods {
 	}
 }
 
-/// filtering rule retained by the compiled engine.
+/// a filtering rule.
 #[derive(Debug, Clone)]
 pub struct Rule {
-	/// stable id (index into the engine's rule vector).
-	pub id: u32,
-	/// which loaded list this rule came from.
-	pub list_id: u32,
 	/// the original source line, kept for display & logging.
 	pub raw: String,
 	/// what to do on a match.
 	pub action: Action,
 	/// which query names match.
 	pub pattern: Pattern,
-	/// optional DNS modifiers; `None` for the common plain-block rule.
+	/// optional DNS modifiers; `None` for rules without any.
 	pub mods: Option<Box<RuleMods>>,
 }
 
@@ -233,8 +219,6 @@ pub struct BuildRule {
 	/// canonical signature (pattern + sorted modifiers minus badfilter), used to
 	/// pair `$badfilter` rules and de-duplicate.
 	pub signature: String,
-	/// safe interior token hashes for the wildcard reverse index.
-	pub index_tokens: Vec<u32>,
 }
 
 impl Rule {
@@ -250,10 +234,5 @@ impl Rule {
 			score += 100;
 		}
 		score
-	}
-
-	/// the rewrite data, if this is a rewrite rule.
-	pub fn rewrite(&self) -> Option<&RewriteData> {
-		self.mods.as_ref().and_then(|m| m.rewrite.as_ref())
 	}
 }
