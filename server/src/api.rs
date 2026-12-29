@@ -70,6 +70,11 @@ impl IntoResponse for ApiError {
 
 type ApiResult<T> = Result<T, ApiError>;
 
+/// reports an error that the user can do something about, with all of its causes.
+fn bad_request(e: anyhow::Error) -> ApiError {
+	ApiError::BadRequest(format!("{e:#}"))
+}
+
 fn internal(e: impl std::fmt::Display) -> ApiError {
 	ApiError::Internal(e.to_string())
 }
@@ -386,9 +391,7 @@ pub async fn put_upstreams(
 ) -> ApiResult<Json<OkResponse>> {
 	let (mut cfg, _update) = state.begin_update().await;
 	cfg.upstreams = body;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -406,9 +409,7 @@ pub async fn put_cache(
 ) -> ApiResult<Json<OkResponse>> {
 	let (mut cfg, _update) = state.begin_update().await;
 	cfg.cache = body;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -448,9 +449,7 @@ pub async fn put_filtering(
 	cfg.filtering.custom_block_ipv4 = body.custom_block_ipv4;
 	cfg.filtering.custom_block_ipv6 = body.custom_block_ipv6;
 	cfg.filtering.blocked_ttl_secs = body.blocked_ttl_secs;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -479,9 +478,7 @@ pub async fn put_server(
 	let restart_required =
 		cfg.server.dns_bind != body.dns_bind || cfg.server.http_bind != body.http_bind;
 	cfg.server = body;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(Json(ServerUpdateResponse {
 		ok: true,
 		restart_required,
@@ -502,9 +499,7 @@ pub async fn put_querylog(
 ) -> ApiResult<Json<OkResponse>> {
 	let (mut cfg, _update) = state.begin_update().await;
 	cfg.query_log = body;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -522,9 +517,7 @@ pub async fn put_stats_cfg(
 ) -> ApiResult<Json<OkResponse>> {
 	let (mut cfg, _update) = state.begin_update().await;
 	cfg.stats = body;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -542,9 +535,7 @@ pub async fn put_privacy(
 ) -> ApiResult<Json<OkResponse>> {
 	let (mut cfg, _update) = state.begin_update().await;
 	cfg.privacy = body;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -603,9 +594,7 @@ pub async fn put_custom_rules(
 ) -> ApiResult<Json<OkResponse>> {
 	let (mut cfg, _update) = state.begin_update().await;
 	cfg.filtering.custom_rules = body.rules;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -652,9 +641,7 @@ pub async fn add_custom_rule(
 		}
 		cfg.filtering.custom_rules.push_str(&rule);
 		cfg.filtering.custom_rules.push('\n');
-		apply_config(&state, cfg)
-			.await
-			.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+		apply_config(&state, cfg).await.map_err(bad_request)?;
 	}
 	Ok(Json(AddRuleResponse {
 		ok: true,
@@ -692,12 +679,6 @@ pub struct AddListResponse {
 	pub id: u32,
 }
 
-async fn fetch(url: &str) -> ApiResult<Vec<u8>> {
-	fetch_list(url)
-		.await
-		.map_err(|e| ApiError::BadRequest(format!("{e:#}")))
-}
-
 /// creates a filter list, fetching its text if it has a URL.
 #[utoipa::path(
     post,
@@ -712,7 +693,7 @@ pub async fn add_list(
 ) -> ApiResult<Json<AddListResponse>> {
 	// do not hold the update lock during network I/O.
 	let text = if let Some(url) = &body.url {
-		fetch(url).await?
+		fetch_list(url).await.map_err(bad_request)?
 	} else {
 		body.content.unwrap_or_default().into_bytes()
 	};
@@ -729,9 +710,7 @@ pub async fn add_list(
 		rule_count: 0,
 		last_updated: Some(now_ms()),
 	});
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(Json(AddListResponse { ok: true, id }))
 }
 
@@ -776,9 +755,7 @@ pub async fn update_list(
 	if let Some(e) = body.enabled {
 		list.enabled = e;
 	}
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -801,9 +778,7 @@ pub async fn delete_list(
 		return Err(ApiError::NotFound(format!("list {id}")));
 	}
 	let _ = std::fs::remove_file(state.paths.list_file(id));
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -832,16 +807,14 @@ pub async fn refresh_list(
 	let Some(url) = url else {
 		return Err(ApiError::BadRequest("list has no URL to refresh".into()));
 	};
-	let text = fetch(&url).await?;
+	let text = fetch_list(&url).await.map_err(bad_request)?;
 	write_list_text(&state.paths, id, text).map_err(internal)?;
 
 	let (mut cfg, _update) = state.begin_update().await;
 	if let Some(list) = cfg.filtering.lists.iter_mut().find(|l| l.id == id) {
 		list.last_updated = Some(now_ms());
 	}
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -995,9 +968,7 @@ pub async fn post_client(
 		filtering_enabled: body.filtering_enabled,
 	};
 	cfg.clients.push(client.clone());
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(Json(client))
 }
 
@@ -1032,9 +1003,7 @@ pub async fn put_client(
 	client.ids = body.ids;
 	client.tags = body.tags;
 	client.filtering_enabled = body.filtering_enabled;
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
@@ -1056,9 +1025,7 @@ pub async fn delete_client(
 	if cfg.clients.len() == before {
 		return Err(ApiError::NotFound(format!("client {id}")));
 	}
-	apply_config(&state, cfg)
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	apply_config(&state, cfg).await.map_err(bad_request)?;
 	Ok(OkResponse::ok())
 }
 
