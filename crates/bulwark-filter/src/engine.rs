@@ -65,7 +65,7 @@ pub(crate) struct SpecialRule {
 /// wildcard rules indexed by the rarest word that a matching name must contain.
 #[derive(Debug, Default)]
 struct WildcardIndex {
-	by_token: HashMap<u32, Vec<u32>, ahash::RandomState>,
+	by_token: HashMap<u32, Vec<u32>>,
 	/// rules without a usable word, checked against every name.
 	unindexed: Vec<u32>,
 }
@@ -73,7 +73,7 @@ struct WildcardIndex {
 impl WildcardIndex {
 	/// indexes `(rule, words)` pairs.
 	fn build(rules: Vec<(u32, Vec<u32>)>) -> Self {
-		let mut frequency: HashMap<u32, u32, ahash::RandomState> = HashMap::default();
+		let mut frequency: HashMap<u32, u32> = HashMap::default();
 		for token in rules.iter().flat_map(|(_, tokens)| tokens) {
 			*frequency.entry(*token).or_default() += 1;
 		}
@@ -147,7 +147,7 @@ pub struct FilterEngine {
 	plain: PlainRules,
 	special: Vec<SpecialRule>,
 	/// exact and subdomain rules in `special`, by domain.
-	by_domain: HashMap<Box<str>, Vec<u32>, ahash::RandomState>,
+	by_domain: HashMap<Box<str>, Vec<u32>>,
 	wildcards: WildcardIndex,
 	regexes: Vec<RegexGroup>,
 }
@@ -203,7 +203,7 @@ fn applicable(rule: &Rule, domain: &str, rtype: u16, client: &ClientInfo<'_>) ->
 impl FilterEngine {
 	/// indexes rules prepared by [`crate::list::Compiler`].
 	pub(crate) fn new(plain: PlainRules, special: Vec<SpecialRule>) -> Self {
-		let mut by_domain: HashMap<Box<str>, Vec<u32>, ahash::RandomState> = HashMap::default();
+		let mut by_domain: HashMap<Box<str>, Vec<u32>> = HashMap::default();
 		let mut wildcards: Vec<(u32, Vec<u32>)> = Vec::new();
 		let mut regexes: Vec<(u32, &str)> = Vec::new();
 		for (id, r) in (0u32..).zip(&special) {

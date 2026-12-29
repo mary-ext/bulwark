@@ -73,7 +73,6 @@ arc-swap = "1"
 regex = "1"
 lru = "0.19"
 bytes = "1"
-ahash = "0.8"
 rand = "0.10"
 idna = "1"
 ipnet = { version = "2", features = ["serde"] }
