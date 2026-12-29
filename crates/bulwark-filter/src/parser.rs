@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use bulwark_wire::punycode::to_ascii;
 use bulwark_wire::text::parse_rtype;
-use regex::RegexBuilder;
+use regex::bytes::RegexBuilder;
 
 use crate::glob::{Anchors, Glob, Start};
 use crate::plain::Form;
@@ -361,6 +361,7 @@ fn parse_pattern(p: &str) -> Result<Pattern, ParseError> {
 		}
 		let source = format!("(?i){inner}");
 		RegexBuilder::new(&source)
+			.unicode(false)
 			.size_limit(REGEX_SIZE_LIMIT)
 			.build()
 			.map_err(|e| ParseError::Regex(e.to_string()))?;

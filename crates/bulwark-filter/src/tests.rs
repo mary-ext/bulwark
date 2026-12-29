@@ -665,6 +665,15 @@ fn patterns_may_be_for_part_of_a_hostname() {
 }
 
 #[test]
+fn regexes_are_for_ascii() {
+	let e = compile_one(r"/^(mon|tue)\d{1,2}\.\w{2}\d{1,6}\w{4}\.com$/");
+	assert!(e.check("mon12.ab1234wxyz.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("mon12.ab.com", TYPE_A, &ci()).is_blocked());
+	let e = compile_one("/^Ad.\\.test$/");
+	assert!(e.check("ads.test", TYPE_A, &ci()).is_blocked());
+}
+
+#[test]
 fn never_panics_on_strange_lists() {
 	let parts = [
 		"||",

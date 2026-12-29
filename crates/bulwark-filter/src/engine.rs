@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use regex::{RegexSet, RegexSetBuilder};
+use regex::bytes::{RegexSet, RegexSetBuilder};
 
 use crate::plain::{Form, PlainRule, PlainRules};
 use crate::rule::{Action, ClientInfo, Pattern, RewriteData, Rule};
@@ -114,9 +114,11 @@ const REGEX_GROUP_LEN: usize = 256;
 /// compiled-size cap for each [`RegexGroup`] (bytes).
 const REGEX_GROUP_SIZE_LIMIT: usize = 16 * 1024 * 1024;
 
-/// compiles `(rule, source)` pairs, halving groups that exceed the size limit.
+/// compiles `(rule, source)` pairs, halving groups that exceed the size limit. hostnames are ASCII, and
+/// classes like `\w` would be many times larger if they covered Unicode.
 fn regex_groups(rules: &[(u32, &str)]) -> Vec<RegexGroup> {
 	let set = RegexSetBuilder::new(rules.iter().map(|(_, source)| source))
+		.unicode(false)
 		.size_limit(REGEX_GROUP_SIZE_LIMIT)
 		.build();
 	match set {
@@ -297,10 +299,10 @@ impl FilterEngine {
 			}
 		});
 		for group in &self.regexes {
-			if !group.set.is_match(domain) {
+			if !group.set.is_match(domain.as_bytes()) {
 				continue;
 			}
-			for index in group.set.matches(domain) {
+			for index in group.set.matches(domain.as_bytes()) {
 				special(group.ids[index], usize::MAX)
 					.into_iter()
 					.for_each(&mut consider);
