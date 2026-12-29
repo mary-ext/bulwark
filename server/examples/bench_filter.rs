@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use bulwark_filter::list::compile_one;
 use bulwark_filter::rule::ClientInfo;
+use bulwark_wire::consts::TYPE_A;
 
 fn main() {
 	let mut text = String::new();
@@ -29,7 +30,7 @@ fn main() {
 	let mut hits = 0u64;
 	for i in 0..n {
 		let host = format!("ads{}.example{}.com", i % 180_000, (i % 180_000) % 997);
-		if engine.check(&host, "A", &ci).is_blocked() {
+		if engine.check(&host, TYPE_A, &ci).is_blocked() {
 			hits += 1;
 		}
 	}
@@ -38,7 +39,7 @@ fn main() {
 	let t2 = Instant::now();
 	for i in 0..n {
 		let host = format!("legit{i}.good-domain.example");
-		let _ = engine.check(&host, "A", &ci);
+		let _ = engine.check(&host, TYPE_A, &ci);
 	}
 	let d2 = t2.elapsed();
 	println!("nomatch:  {n} lookups {d2:?} ({:?}/q)", d2 / n);

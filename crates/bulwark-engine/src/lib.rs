@@ -21,13 +21,12 @@ use bulwark_wire::consts::{RCODE_SERVFAIL, TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB};
 use bulwark_wire::name;
 use bulwark_wire::query::{Query, QueryKey, Rejection, ReplyTransport};
 use bulwark_wire::response::{Response, Synthesized};
+use bulwark_wire::text::{describe_answers, rcode_label, rtype_label};
 
 use crate::block::{append_addresses, block_response, rewrite_response, BlockSettings, Rewritten};
 use crate::cache::{DnsCache, HitFreshness};
 use crate::clients::{ClientMatcher, ResolvedClient};
-use crate::querylog::{
-	rcode_label, rtype_label, summarize_answers, QueryAction, QueryLog, QueryLogEntry,
-};
+use crate::querylog::{QueryAction, QueryLog, QueryLogEntry};
 use crate::stats::Stats;
 
 // #region state
@@ -110,7 +109,7 @@ fn blocked_answer(
 	response.message().answers().find_map(|record| {
 		if record.rtype == TYPE_CNAME {
 			let target = name::to_text(response.bytes(), record.data_offset)?;
-			return blocking_rule(filter.check(&target, "CNAME", &ci));
+			return blocking_rule(filter.check(&target, TYPE_CNAME, &ci));
 		}
 		let rtype = match record.rtype {
 			TYPE_SVCB => TYPE_HTTPS,
@@ -118,7 +117,7 @@ fn blocked_answer(
 		};
 		record
 			.addresses()
-			.find_map(|ip| blocking_rule(filter.check(&ip.to_string(), &rtype_label(rtype), &ci)))
+			.find_map(|ip| blocking_rule(filter.check(&ip.to_string(), rtype, &ci)))
 	})
 }
 
@@ -213,8 +212,7 @@ impl Engine {
 
 		let mut allowlisted = false;
 		if let Some(filter) = filter {
-			let rtype = rtype_label(key.rtype());
-			match filter.check(&key.name(), &rtype, &client_info(client)) {
+			match filter.check(&key.name(), key.rtype(), &client_info(client)) {
 				Verdict::Block(info) => return Answer::blocked(key, info, &state.blocking),
 				Verdict::Rewrite { info, data } => {
 					let response = self.rewrite(state, key, &data).await;
@@ -325,7 +323,7 @@ impl Engine {
 			qtype: rtype_label(key.rtype()),
 			action: answer.action,
 			allowlisted: answer.allowlisted,
-			rcode: rcode_label(rcode),
+			rcode: rcode_label(rcode).into(),
 			answers: Vec::new(),
 			elapsed_ms: elapsed.as_secs_f64() * 1000.0,
 		};
@@ -333,7 +331,7 @@ impl Engine {
 			self.stats.record(&entry, answer.upstream_rtt_ms);
 		}
 		if log_on {
-			entry.answers = summarize_answers(&answer.response);
+			entry.answers = describe_answers(&answer.response.message());
 			self.log.push(entry);
 		}
 	}

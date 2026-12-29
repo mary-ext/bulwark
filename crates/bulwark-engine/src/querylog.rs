@@ -5,9 +5,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
-use bulwark_wire::response::Response;
-use hickory_proto::op::{Message, ResponseCode};
-use hickory_proto::rr::RecordType;
 use serde::{Deserialize, Serialize};
 
 /// query outcome and associated data.
@@ -112,45 +109,6 @@ impl QueryLogEntry {
 			_ => None,
 		}
 	}
-}
-
-/// label of a response code.
-pub fn rcode_label(rcode: u8) -> Cow<'static, str> {
-	let label = match ResponseCode::from_low(rcode) {
-		ResponseCode::NoError => "NOERROR",
-		ResponseCode::FormErr => "FORMERR",
-		ResponseCode::ServFail => "SERVFAIL",
-		ResponseCode::NXDomain => "NXDOMAIN",
-		ResponseCode::NotImp => "NOTIMP",
-		ResponseCode::Refused => "REFUSED",
-		other => return format!("{other:?}").to_uppercase().into(),
-	};
-	label.into()
-}
-
-/// label of a record type.
-pub fn rtype_label(rtype: u16) -> Cow<'static, str> {
-	// the types that make up nearly all queries.
-	let label = match RecordType::from(rtype) {
-		RecordType::A => "A",
-		RecordType::AAAA => "AAAA",
-		RecordType::HTTPS => "HTTPS",
-		RecordType::PTR => "PTR",
-		RecordType::SRV => "SRV",
-		RecordType::TXT => "TXT",
-		other => return other.to_string().into(),
-	};
-	label.into()
-}
-
-/// describes each answer in a response, such as `A 1.2.3.4`.
-pub fn summarize_answers(response: &Response) -> Vec<String> {
-	let answers = Message::from_vec(response.bytes()).map(|m| m.answers);
-	answers
-		.unwrap_or_default()
-		.iter()
-		.map(|r| format!("{} {}", r.record_type(), r.data))
-		.collect()
 }
 
 /// filter for querying the log.

@@ -9,6 +9,7 @@ use std::time::Instant;
 use bulwark_filter::engine::FilterEngine;
 use bulwark_filter::list::Compiler;
 use bulwark_filter::rule::{ClientInfo, Rule};
+use bulwark_wire::consts::TYPE_A;
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -176,7 +177,7 @@ fn main() {
 			.wrapping_mul(6364136223846793005)
 			.wrapping_add(1442695040888963407);
 		let q = &queries[(state >> 40) as usize % POOL];
-		let v = engine.check(q, "A", &client);
+		let v = engine.check(q, TYPE_A, &client);
 		if v.is_blocked() {
 			hits += 1;
 		}

@@ -2,6 +2,7 @@
 
 use bulwark_filter::list::compile_one;
 use bulwark_filter::rule::ClientInfo;
+use bulwark_wire::consts::TYPE_A;
 use std::time::Instant;
 fn main() {
 	let mut text = String::new();
@@ -24,7 +25,7 @@ fn main() {
 	let mut hits = 0u64;
 	for i in 0..n {
 		let host = format!("ads{}.example{}.com", i % 180_000, (i % 180_000) % 997);
-		if engine.check(&host, "A", &ci).is_blocked() {
+		if engine.check(&host, TYPE_A, &ci).is_blocked() {
 			hits += 1;
 		}
 	}

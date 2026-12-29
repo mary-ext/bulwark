@@ -12,6 +12,7 @@ name = "bulwark"
 path = "src/main.rs"
 
 [dependencies]
+bulwark-wire.workspace = true
 bulwark-filter.workspace = true
 bulwark-upstream.workspace = true
 bulwark-config.workspace = true
@@ -37,7 +38,6 @@ mime_guess = "2"
 tikv-jemallocator = "0.8"
 
 [dev-dependencies]
-bulwark-wire.workspace = true
 # reference codec for mock servers.
 hickory-proto.workspace = true
 tempfile = "3"

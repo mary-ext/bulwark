@@ -6,12 +6,17 @@ use crate::consts::{HEADER_LEN, QR, TC, TYPE_A, TYPE_AAAA, TYPE_HTTPS, TYPE_OPT,
 use crate::name;
 
 /// service binding parameters that hold addresses.
-const SVC_IPV4_HINT: u16 = 4;
-const SVC_IPV6_HINT: u16 = 6;
+pub(crate) const SVC_IPV4_HINT: u16 = 4;
+pub(crate) const SVC_IPV6_HINT: u16 = 6;
 
 /// reads a big-endian integer.
-fn read_u16(buf: &[u8], pos: usize) -> Option<u16> {
+pub(crate) fn read_u16(buf: &[u8], pos: usize) -> Option<u16> {
 	Some(u16::from_be_bytes(*buf.get(pos..)?.first_chunk()?))
+}
+
+/// reads a big-endian integer.
+pub(crate) fn read_u32(buf: &[u8], pos: usize) -> Option<u32> {
+	Some(u32::from_be_bytes(*buf.get(pos..)?.first_chunk()?))
 }
 
 /// where a record appears in a message.
@@ -46,29 +51,33 @@ pub struct Record<'a> {
 	pub data_offset: usize,
 }
 
-/// reads the address hints of a service binding, up to the first malformed parameter.
-fn address_hints(data: &[u8]) -> Vec<IpAddr> {
-	let mut addresses = Vec::new();
+/// iterates over the keys and values of a service binding, up to the first malformed one.
+pub(crate) fn svc_params(data: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
 	// a priority and an uncompressed target name precede the parameters.
 	let mut rest = name::skip(data, 2)
 		.and_then(|at| data.get(at..))
 		.unwrap_or_default();
-	while let (Some(key), Some(len)) = (read_u16(rest, 0), read_u16(rest, 2)) {
-		let Some((value, after)) = rest[4..].split_at_checked(len.into()) else {
-			break;
-		};
-		match key {
-			SVC_IPV4_HINT => {
-				addresses.extend(value.as_chunks::<4>().0.iter().copied().map(IpAddr::from))
-			}
-			SVC_IPV6_HINT => {
-				addresses.extend(value.as_chunks::<16>().0.iter().copied().map(IpAddr::from))
-			}
-			_ => {}
-		}
+	std::iter::from_fn(move || {
+		let (key, len) = (read_u16(rest, 0)?, read_u16(rest, 2)?);
+		let (value, after) = rest[4..].split_at_checked(len.into())?;
 		rest = after;
+		Some((key, value))
+	})
+}
+
+/// the addresses in a service binding's value for `key`, if it holds any.
+pub(crate) fn hint_addresses(key: u16, value: &[u8]) -> Vec<IpAddr> {
+	match key {
+		SVC_IPV4_HINT => {
+			let addresses = value.as_chunks::<4>().0.iter();
+			addresses.copied().map(IpAddr::from).collect()
+		}
+		SVC_IPV6_HINT => {
+			let addresses = value.as_chunks::<16>().0.iter();
+			addresses.copied().map(IpAddr::from).collect()
+		}
+		_ => Vec::new(),
 	}
-	addresses
 }
 
 impl Record<'_> {
@@ -80,7 +89,9 @@ impl Record<'_> {
 			_ => None,
 		};
 		let hints = match self.rtype {
-			TYPE_HTTPS | TYPE_SVCB => address_hints(self.data),
+			TYPE_HTTPS | TYPE_SVCB => svc_params(self.data)
+				.flat_map(|(key, value)| hint_addresses(key, value))
+				.collect(),
 			_ => Vec::new(),
 		};
 		address.into_iter().chain(hints)
@@ -168,7 +179,7 @@ impl<'a> Message<'a> {
 				start,
 				rtype: read_u16(buf, fixed)?,
 				class: read_u16(buf, fixed + 2)?,
-				ttl: u32::from_be_bytes(*buf.get(fixed + 4..)?.first_chunk()?),
+				ttl: read_u32(buf, fixed + 4)?,
 				ttl_offset: fixed + 4,
 				data: buf.get(data_offset..data_offset + len)?,
 				data_offset,

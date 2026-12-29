@@ -181,7 +181,7 @@ fn is_subdomain_of(domain: &str, base: &str) -> bool {
 }
 
 /// checks rule modifiers against a query.
-fn applicable(rule: &Rule, domain: &str, rtype: &str, client: &ClientInfo<'_>) -> bool {
+fn applicable(rule: &Rule, domain: &str, rtype: u16, client: &ClientInfo<'_>) -> bool {
 	let Some(m) = &rule.mods else {
 		return true;
 	};
@@ -239,7 +239,7 @@ impl FilterEngine {
 	}
 
 	/// finds the winning rule for a normalized domain.
-	fn best_match(&self, domain: &str, rtype: &str, client: &ClientInfo<'_>) -> Option<Precedence> {
+	fn best_match(&self, domain: &str, rtype: u16, client: &ClientInfo<'_>) -> Option<Precedence> {
 		let mut best: Option<Precedence> = None;
 		let mut consider = |candidate: Precedence| {
 			if best.is_none_or(|b| candidate < b) {
@@ -301,8 +301,8 @@ impl FilterEngine {
 		best
 	}
 
-	/// match a query. `rtype` is the uppercase record type (e.g. `"A"`, `"AAAA"`).
-	pub fn check(&self, domain: &str, rtype: &str, client: &ClientInfo<'_>) -> Verdict {
+	/// matches a query for a name and record type.
+	pub fn check(&self, domain: &str, rtype: u16, client: &ClientInfo<'_>) -> Verdict {
 		let domain = domain.trim_end_matches('.');
 		let domain = if domain.bytes().any(|b| b.is_ascii_uppercase()) {
 			Cow::Owned(domain.to_ascii_lowercase())

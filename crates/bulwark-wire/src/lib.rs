@@ -10,6 +10,7 @@ pub mod message;
 pub mod name;
 pub mod query;
 pub mod response;
+pub mod text;
 
 /// record types, classes, response codes, and header bits used by Bulwark.
 pub mod consts {

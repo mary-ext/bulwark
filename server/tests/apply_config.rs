@@ -9,6 +9,7 @@ use bulwark::persist::QueryLogWriter;
 use bulwark::store::QueryStore;
 use bulwark_config::{Config, FilterListConfig};
 use bulwark_filter::rule::ClientInfo;
+use bulwark_wire::consts::TYPE_A;
 
 async fn state_in(dir: &std::path::Path) -> AppState {
 	let paths = Paths::new(dir.to_path_buf());
@@ -44,7 +45,7 @@ async fn state_in(dir: &std::path::Path) -> AppState {
 fn blocks(state: &AppState, domain: &str) -> bool {
 	let filter = state.engine.filter_snapshot();
 	filter
-		.check(domain, "A", &ClientInfo::default())
+		.check(domain, TYPE_A, &ClientInfo::default())
 		.is_blocked()
 }
 

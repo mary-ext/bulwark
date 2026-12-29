@@ -5,13 +5,14 @@
 //! ```
 //! use bulwark_filter::list::compile_one;
 //! use bulwark_filter::rule::ClientInfo;
+//! use bulwark_wire::consts::TYPE_A;
 //!
 //! let engine = compile_one("||ads.example.com^\n@@||good.ads.example.com^");
 //! let client = ClientInfo::default();
 //!
-//! assert!(engine.check("ads.example.com", "A", &client).is_blocked());
-//! assert!(engine.check("x.ads.example.com", "A", &client).is_blocked());
-//! assert!(!engine.check("good.ads.example.com", "A", &client).is_blocked());
+//! assert!(engine.check("ads.example.com", TYPE_A, &client).is_blocked());
+//! assert!(engine.check("x.ads.example.com", TYPE_A, &client).is_blocked());
+//! assert!(!engine.check("good.ads.example.com", TYPE_A, &client).is_blocked());
 //! ```
 
 #![forbid(unsafe_code)]

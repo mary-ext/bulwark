@@ -604,6 +604,9 @@ export function checkDomain(checkRequest: CheckRequest, opts?: Oazapfts.RequestO
         status: 200;
         data: CheckResponse;
     } | {
+        status: 400;
+        data: ErrorResponse;
+    } | {
         status: 401;
         data: ErrorResponse;
     }>("/api/filters/check", oazapfts.json({

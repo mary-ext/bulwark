@@ -2,6 +2,7 @@
 
 use std::net::IpAddr;
 
+use bulwark_wire::text::parse_rtype;
 use regex::RegexBuilder;
 
 use crate::glob::{Anchors, Glob, Start};
@@ -400,11 +401,13 @@ fn parse_pattern(p: &str) -> Result<Pattern, ParseError> {
 fn parse_dnstype(value: &str) -> Result<DnsTypeFilter, ParseError> {
 	let mut f = DnsTypeFilter::default();
 	for t in value.split('|').filter(|s| !s.is_empty()) {
-		if let Some(neg) = t.strip_prefix('~') {
-			f.exclude.push(neg.to_ascii_uppercase());
-		} else {
-			f.include.push(t.to_ascii_uppercase());
-		}
+		let (types, label) = match t.strip_prefix('~') {
+			Some(label) => (&mut f.exclude, label),
+			None => (&mut f.include, t),
+		};
+		let rtype = parse_rtype(label)
+			.ok_or_else(|| ParseError::Invalid(format!("unknown record type: {label}")))?;
+		types.push(rtype);
 	}
 	if f.include.is_empty() && f.exclude.is_empty() {
 		return Err(ParseError::Invalid(

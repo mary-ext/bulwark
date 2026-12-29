@@ -35,23 +35,16 @@ pub enum Pattern {
 /// a DNS record type filter from `$dnstype=A|AAAA` (with optional `~` negation).
 #[derive(Debug, Clone, Default)]
 pub struct DnsTypeFilter {
-	/// allowed record types (uppercase, e.g. `A`, `AAAA`, `HTTPS`). empty means
-	/// "any".
-	pub include: Vec<String>,
+	/// allowed record types; empty means "any".
+	pub include: Vec<u16>,
 	/// negated record types — the rule applies to everything *except* these.
-	pub exclude: Vec<String>,
+	pub exclude: Vec<u16>,
 }
 
 impl DnsTypeFilter {
-	/// does this filter apply to the given (uppercase) record type string?
-	pub fn matches(&self, rtype: &str) -> bool {
-		if !self.exclude.is_empty() && self.exclude.iter().any(|t| t == rtype) {
-			return false;
-		}
-		if !self.include.is_empty() {
-			return self.include.iter().any(|t| t == rtype);
-		}
-		true
+	/// whether the filter applies to a record type.
+	pub fn matches(&self, rtype: u16) -> bool {
+		!self.exclude.contains(&rtype) && (self.include.is_empty() || self.include.contains(&rtype))
 	}
 }
 

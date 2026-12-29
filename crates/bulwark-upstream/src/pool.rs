@@ -11,6 +11,7 @@ use bulwark_wire::consts::{
 use bulwark_wire::message::Message;
 use bulwark_wire::query::QueryKey;
 use bulwark_wire::response::{normalize, Response};
+use bulwark_wire::text::rcode_label;
 use futures::future::{BoxFuture, Shared};
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
@@ -487,14 +488,12 @@ fn read_answer(response: &[u8], key: &QueryKey) -> Result<Response> {
 
 /// fails unless the response settles the query, even if by denying that the name exists.
 fn check_rcode(response: &Response) -> Result<()> {
-	let name = match response.message().rcode() {
-		RCODE_REFUSED => "REFUSED",
-		RCODE_NOTIMP => "NOTIMP",
-		RCODE_SERVFAIL => "SERVFAIL",
-		RCODE_FORMERR => "FORMERR",
-		_ => return Ok(()),
-	};
-	Err(UpstreamError::Rcode(name.into()))
+	match response.message().rcode() {
+		rcode @ (RCODE_REFUSED | RCODE_NOTIMP | RCODE_SERVFAIL | RCODE_FORMERR) => {
+			Err(UpstreamError::Rcode(rcode_label(rcode).into()))
+		}
+		_ => Ok(()),
+	}
 }
 
 /// how an [`Attempt`] is going.

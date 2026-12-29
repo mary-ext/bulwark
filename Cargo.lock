@@ -482,6 +482,7 @@ name = "bulwark-filter"
 version = "0.1.0"
 dependencies = [
  "ahash",
+ "bulwark-wire",
  "hashbrown",
  "idna",
  "ipnet",

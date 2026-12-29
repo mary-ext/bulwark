@@ -21,6 +21,8 @@ use bulwark_filter::engine::{MatchInfo, Verdict};
 use bulwark_filter::rule::ClientInfo;
 use bulwark_upstream::pool::test_spec;
 use bulwark_upstream::spec::UpstreamSpec;
+use bulwark_wire::consts::TYPE_A;
+use bulwark_wire::text::parse_rtype;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -910,20 +912,25 @@ fn list_names(cfg: &Config) -> std::collections::HashMap<u32, String> {
     path = "/api/filters/check",
     tag = "filters",
     request_body = CheckRequest,
-    responses((status = 200, body = CheckResponse), (status = 401, body = ErrorResponse))
+    responses(
+        (status = 200, body = CheckResponse),
+        (status = 400, body = ErrorResponse),
+        (status = 401, body = ErrorResponse)
+    )
 )]
 pub async fn check_domain(
 	State(state): State<AppState>,
 	Json(body): Json<CheckRequest>,
-) -> Json<CheckResponse> {
+) -> ApiResult<Json<CheckResponse>> {
 	let filter = state.engine.filter_snapshot();
 	let domain = body.domain.trim_end_matches('.').to_ascii_lowercase();
-	let qtype = body
-		.qtype
-		.unwrap_or_else(|| "A".into())
-		.to_ascii_uppercase();
+	let rtype = match &body.qtype {
+		Some(label) => parse_rtype(label)
+			.ok_or_else(|| ApiError::BadRequest(format!("unknown record type: {label}")))?,
+		None => TYPE_A,
+	};
 	let ci = ClientInfo::default();
-	let verdict = filter.check(&domain, &qtype, &ci);
+	let verdict = filter.check(&domain, rtype, &ci);
 	let names = list_names(&*state.config.read().await);
 	let attribute = |info: MatchInfo, action: &str| CheckResponse {
 		action: action.into(),
@@ -940,7 +947,7 @@ pub async fn check_domain(
 		Verdict::Block(info) => attribute(info, "block"),
 		Verdict::Rewrite { info, .. } => attribute(info, "rewrite"),
 	};
-	Json(resp)
+	Ok(Json(resp))
 }
 
 // #endregion

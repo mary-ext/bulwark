@@ -1,5 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
+use bulwark_wire::consts::{TYPE_A, TYPE_AAAA, TYPE_MX, TYPE_PTR, TYPE_TXT};
+
 use crate::engine::Verdict;
 use crate::list::{compile_one, Compiler};
 use crate::rule::{ClientInfo, RewriteData, RewriteRcode};
@@ -11,33 +13,33 @@ fn ci<'a>() -> ClientInfo<'a> {
 #[test]
 fn blocks_domain_and_subdomains() {
 	let e = compile_one("||ads.example.com^");
-	assert!(e.check("ads.example.com", "A", &ci()).is_blocked());
-	assert!(e.check("a.b.ads.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("notads.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("example.com", "A", &ci()).is_blocked());
+	assert!(e.check("ads.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("a.b.ads.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("notads.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn bare_domain_treated_as_subdomain_block() {
 	let e = compile_one("doubleclick.net");
-	assert!(e.check("doubleclick.net", "A", &ci()).is_blocked());
-	assert!(e.check("ad.doubleclick.net", "A", &ci()).is_blocked());
+	assert!(e.check("doubleclick.net", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("ad.doubleclick.net", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn redundant_child_pruned_verdict_preserved() {
 	let e = compile_one("||doubleclick.net^\n||ads.doubleclick.net^");
 	assert_eq!(e.len(), 1, "redundant child should be pruned");
-	assert!(e.check("doubleclick.net", "A", &ci()).is_blocked());
-	assert!(e.check("ads.doubleclick.net", "A", &ci()).is_blocked());
-	assert!(e.check("x.ads.doubleclick.net", "A", &ci()).is_blocked());
+	assert!(e.check("doubleclick.net", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("ads.doubleclick.net", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("x.ads.doubleclick.net", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn exact_host_under_subdomain_pruned() {
 	let e = compile_one("||example.com^\n0.0.0.0 ads.example.com");
 	assert_eq!(e.len(), 1);
-	assert!(e.check("ads.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("ads.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -52,22 +54,22 @@ fn unrelated_and_exact_only_rules_not_pruned() {
 #[test]
 fn allow_wildcard_overrides_domain_block() {
 	let e = compile_one("||example.com^\n@@/^sub\\.example\\.com$/");
-	assert!(e.check("other.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("sub.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("other.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("sub.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn important_wildcard_overrides_domain_allow() {
 	let e = compile_one("@@||example.com^\n/tracker\\.example\\.com/$important");
-	assert!(e.check("tracker.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("safe.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("tracker.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("safe.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn block_only_wildcard_matches_without_domain_rule() {
 	let e = compile_one("/^ads[0-9]+\\.example\\.net$/");
-	assert!(e.check("ads123.example.net", "A", &ci()).is_blocked());
-	assert!(!e.check("safe.example.net", "A", &ci()).is_blocked());
+	assert!(e.check("ads123.example.net", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("safe.example.net", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -79,52 +81,52 @@ fn special_children_kept_despite_blocked_parent() {
          ||typed.example.com^$dnstype=AAAA",
 	);
 	assert_eq!(e.len(), 4, "exception/important/modified children are kept");
-	assert!(!e.check("ok.example.com", "A", &ci()).is_blocked());
-	assert!(e.check("imp.example.com", "A", &ci()).is_blocked());
+	assert!(!e.check("ok.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("imp.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn exception_unblocks() {
 	let e = compile_one("||example.com^\n@@||good.example.com^");
-	assert!(e.check("bad.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("good.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("x.good.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("bad.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("good.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("x.good.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn important_beats_exception() {
 	let e = compile_one("@@||example.com^\n||tracker.example.com^$important");
-	assert!(e.check("tracker.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("other.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("tracker.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("other.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn badfilter_disables_rule() {
 	let e = compile_one("||example.com^\n||example.com^$badfilter");
-	assert!(!e.check("example.com", "A", &ci()).is_blocked());
+	assert!(!e.check("example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn badfilter_only_disables_matching_signature() {
 	let e = compile_one("||a.com^\n||b.com^\n||a.com^$badfilter");
-	assert!(!e.check("a.com", "A", &ci()).is_blocked());
-	assert!(e.check("b.com", "A", &ci()).is_blocked());
+	assert!(!e.check("a.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("b.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn hosts_format_blocking() {
 	let text = "0.0.0.0 ads.example.com\n127.0.0.1 tracker.test\n# comment\n";
 	let e = compile_one(text);
-	assert!(e.check("ads.example.com", "A", &ci()).is_blocked());
-	assert!(e.check("tracker.test", "A", &ci()).is_blocked());
-	assert!(!e.check("sub.ads.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("ads.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("tracker.test", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("sub.ads.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn hosts_noise_and_localhost_skipped() {
 	let e = compile_one("127.0.0.1 localhost\n::1 ip6-localhost\n");
 	assert!(matches!(
-		e.check("localhost", "A", &ci()),
+		e.check("localhost", TYPE_A, &ci()),
 		Verdict::Allow { .. }
 	));
 	assert!(e.is_empty());
@@ -133,28 +135,28 @@ fn hosts_noise_and_localhost_skipped() {
 #[test]
 fn bare_ip_literals_block_exactly() {
 	let e = compile_one("1.2.3.4\n1234::cdef\n");
-	assert!(e.check("1.2.3.4", "A", &ci()).is_blocked());
-	assert!(e.check("1234::cdef", "AAAA", &ci()).is_blocked());
-	assert!(!e.check("1.2.3.5", "A", &ci()).is_blocked());
-	assert!(!e.check("1234::cdee", "AAAA", &ci()).is_blocked());
+	assert!(e.check("1.2.3.4", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("1234::cdef", TYPE_AAAA, &ci()).is_blocked());
+	assert!(!e.check("1.2.3.5", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("1234::cdee", TYPE_AAAA, &ci()).is_blocked());
 }
 
 #[test]
 fn v6_literal_is_canonicalized() {
 	let e = compile_one("2001:0DB8:0000:0000:0000:0000:0000:0001");
-	assert!(e.check("2001:db8::1", "AAAA", &ci()).is_blocked());
+	assert!(e.check("2001:db8::1", TYPE_AAAA, &ci()).is_blocked());
 }
 
 #[test]
 fn bracketed_and_anchored_v6_rule() {
 	let e = compile_one("||[2606:4700::1111]^");
-	assert!(e.check("2606:4700::1111", "AAAA", &ci()).is_blocked());
+	assert!(e.check("2606:4700::1111", TYPE_AAAA, &ci()).is_blocked());
 }
 
 #[test]
 fn hosts_rewrite_to_ip() {
 	let e = compile_one("192.168.1.5 router.lan");
-	match e.check("router.lan", "A", &ci()) {
+	match e.check("router.lan", TYPE_A, &ci()) {
 		Verdict::Rewrite { data, .. } => {
 			assert_eq!(data, RewriteData::A(Ipv4Addr::new(192, 168, 1, 5)));
 		}
@@ -165,21 +167,21 @@ fn hosts_rewrite_to_ip() {
 #[test]
 fn dnstype_modifier() {
 	let e = compile_one("||example.com^$dnstype=AAAA");
-	assert!(!e.check("example.com", "A", &ci()).is_blocked());
-	assert!(e.check("example.com", "AAAA", &ci()).is_blocked());
+	assert!(!e.check("example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("example.com", TYPE_AAAA, &ci()).is_blocked());
 }
 
 #[test]
 fn dnstype_negation() {
 	let e = compile_one("||example.com^$dnstype=~A");
-	assert!(!e.check("example.com", "A", &ci()).is_blocked());
-	assert!(e.check("example.com", "AAAA", &ci()).is_blocked());
+	assert!(!e.check("example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("example.com", TYPE_AAAA, &ci()).is_blocked());
 }
 
 #[test]
 fn dnsrewrite_short_ip() {
 	let e = compile_one("||example.com^$dnsrewrite=1.2.3.4");
-	match e.check("example.com", "A", &ci()) {
+	match e.check("example.com", TYPE_A, &ci()) {
 		Verdict::Rewrite { data, .. } => {
 			assert_eq!(data, RewriteData::A(Ipv4Addr::new(1, 2, 3, 4)))
 		}
@@ -193,21 +195,21 @@ fn dnsrewrite_full_form_and_rcodes() {
         "||a.com^$dnsrewrite=NOERROR;A;9.9.9.9\n||b.com^$dnsrewrite=NXDOMAIN\n||c.com^$dnsrewrite=REFUSED",
     );
 	assert!(matches!(
-		e.check("a.com", "A", &ci()),
+		e.check("a.com", TYPE_A, &ci()),
 		Verdict::Rewrite {
 			data: RewriteData::A(_),
 			..
 		}
 	));
 	assert!(matches!(
-		e.check("b.com", "A", &ci()),
+		e.check("b.com", TYPE_A, &ci()),
 		Verdict::Rewrite {
 			data: RewriteData::Rcode(RewriteRcode::NxDomain),
 			..
 		}
 	));
 	assert!(matches!(
-		e.check("c.com", "A", &ci()),
+		e.check("c.com", TYPE_A, &ci()),
 		Verdict::Rewrite {
 			data: RewriteData::Rcode(RewriteRcode::Refused),
 			..
@@ -223,18 +225,18 @@ fn dnsrewrite_txt_mx_ptr() {
          ||c.com^$dnsrewrite=NOERROR;PTR;host.c.com",
 	);
 	assert!(matches!(
-		e.check("a.com", "TXT", &ci()),
+		e.check("a.com", TYPE_TXT, &ci()),
 		Verdict::Rewrite { data: RewriteData::Txt(t), .. } if t == "hello world"
 	));
 	assert!(matches!(
-		e.check("b.com", "MX", &ci()),
+		e.check("b.com", TYPE_MX, &ci()),
 		Verdict::Rewrite {
 			data: RewriteData::Mx { preference: 10, .. },
 			..
 		}
 	));
 	assert!(matches!(
-		e.check("c.com", "PTR", &ci()),
+		e.check("c.com", TYPE_PTR, &ci()),
 		Verdict::Rewrite {
 			data: RewriteData::Ptr(_),
 			..
@@ -255,8 +257,8 @@ fn client_modifier_by_ip() {
 		ip: Some(other),
 		..Default::default()
 	};
-	assert!(e.check("example.com", "A", &c1).is_blocked());
-	assert!(!e.check("example.com", "A", &c2).is_blocked());
+	assert!(e.check("example.com", TYPE_A, &c1).is_blocked());
+	assert!(!e.check("example.com", TYPE_A, &c2).is_blocked());
 }
 
 #[test]
@@ -275,9 +277,9 @@ fn client_modifier_by_cidr_and_name() {
 		name: Some("phone"),
 		..Default::default()
 	};
-	assert!(e.check("example.com", "A", &in_net).is_blocked());
-	assert!(e.check("example.com", "A", &by_name).is_blocked());
-	assert!(!e.check("example.com", "A", &neither).is_blocked());
+	assert!(e.check("example.com", TYPE_A, &in_net).is_blocked());
+	assert!(e.check("example.com", TYPE_A, &by_name).is_blocked());
+	assert!(!e.check("example.com", TYPE_A, &neither).is_blocked());
 }
 
 #[test]
@@ -289,30 +291,30 @@ fn ctag_modifier() {
 		..Default::default()
 	};
 	let adult = ClientInfo::default();
-	assert!(e.check("example.com", "A", &kid).is_blocked());
-	assert!(!e.check("example.com", "A", &adult).is_blocked());
+	assert!(e.check("example.com", TYPE_A, &kid).is_blocked());
+	assert!(!e.check("example.com", TYPE_A, &adult).is_blocked());
 }
 
 #[test]
 fn denyallow_excludes_domains() {
 	let e = compile_one("||example.com^$denyallow=good.example.com");
-	assert!(e.check("bad.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("good.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("x.good.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("bad.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("good.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("x.good.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn wildcard_rule() {
 	let e = compile_one("||*.doubleclick.net^");
-	assert!(e.check("ad.doubleclick.net", "A", &ci()).is_blocked());
+	assert!(e.check("ad.doubleclick.net", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn regex_rule() {
 	let e = compile_one(r"/^ads?\d*\./");
-	assert!(e.check("ads123.example.com", "A", &ci()).is_blocked());
-	assert!(e.check("ad.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("banner.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("ads123.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("ad.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("banner.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -332,7 +334,7 @@ fn unsupported_http_modifier_skipped() {
 #[test]
 fn case_insensitive_and_trailing_dot() {
 	let e = compile_one("||Example.COM^");
-	assert!(e.check("WWW.example.com.", "A", &ci()).is_blocked());
+	assert!(e.check("WWW.example.com.", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -342,8 +344,8 @@ fn multi_list_stats_and_priority() {
 	c.add_list(2, "allow", "@@||shop.example.com^");
 	let (engine, stats) = c.build();
 	assert_eq!(stats.len(), 2);
-	assert!(engine.check("ads.example.com", "A", &ci()).is_blocked());
-	assert!(!engine.check("shop.example.com", "A", &ci()).is_blocked());
+	assert!(engine.check("ads.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!engine.check("shop.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -354,17 +356,17 @@ fn duplicate_rules_are_deduplicated() {
 	c.add_list(3, "c", "||ads.example.com^");
 	let (engine, _) = c.build();
 	assert_eq!(engine.len(), 2);
-	assert!(engine.check("ads.example.com", "A", &ci()).is_blocked());
-	assert!(engine.check("dup.test", "A", &ci()).is_blocked());
+	assert!(engine.check("ads.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(engine.check("dup.test", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
 fn regexset_fallback_matches_multiple_regex_rules() {
 	let e = compile_one("/^ads?\\./\n/tracker/\n/^[0-9]+cdn/");
-	assert!(e.check("ads.example.com", "A", &ci()).is_blocked());
-	assert!(e.check("x.tracker.net", "A", &ci()).is_blocked());
-	assert!(e.check("123cdn.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("safe.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("ads.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("x.tracker.net", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("123cdn.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("safe.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -372,12 +374,14 @@ fn wildcard_reverse_index_correctness() {
 	let e = compile_one(
 		"||*.doubleclick.net^\n*.ads.example.com\n||cdn-*.tracker.io^\n/^evil[0-9]+\\./",
 	);
-	assert!(e.check("x.doubleclick.net", "A", &ci()).is_blocked());
-	assert!(e.check("a.b.ads.example.com", "A", &ci()).is_blocked());
-	assert!(e.check("cdn-1.tracker.io", "A", &ci()).is_blocked());
-	assert!(e.check("evil42.example.org", "A", &ci()).is_blocked()); // regex (fallback)
-	assert!(!e.check("doubleclick.net.evil.com", "A", &ci()).is_blocked());
-	assert!(!e.check("safe.example.org", "A", &ci()).is_blocked());
+	assert!(e.check("x.doubleclick.net", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("a.b.ads.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("cdn-1.tracker.io", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("evil42.example.org", TYPE_A, &ci()).is_blocked()); // regex (fallback)
+	assert!(!e
+		.check("doubleclick.net.evil.com", TYPE_A, &ci())
+		.is_blocked());
+	assert!(!e.check("safe.example.org", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -390,14 +394,14 @@ fn many_wildcards_match_fast() {
 	let start = std::time::Instant::now();
 	for i in 0..5_000 {
 		let host = format!("node.evilcdn{}.example", i % 20_000);
-		assert!(e.check(&host, "A", &ci()).is_blocked());
+		assert!(e.check(&host, TYPE_A, &ci()).is_blocked());
 	}
 	let elapsed = start.elapsed();
 	assert!(
 		elapsed.as_secs() < 10,
 		"wildcard lookups too slow: {elapsed:?}"
 	);
-	assert!(!e.check("node.safe.example", "A", &ci()).is_blocked());
+	assert!(!e.check("node.safe.example", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -410,12 +414,12 @@ fn large_list_matches_fast() {
 	assert_eq!(e.len(), 50_000);
 	let start = std::time::Instant::now();
 	for i in 0..10_000 {
-		let _ = e.check(&format!("evil{}.example.com", i % 50_000), "A", &ci());
+		let _ = e.check(&format!("evil{}.example.com", i % 50_000), TYPE_A, &ci());
 	}
 	let elapsed = start.elapsed();
 	assert!(elapsed.as_secs() < 2, "lookups too slow: {elapsed:?}");
-	assert!(e.check("evil42.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("safe.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("evil42.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("safe.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -433,7 +437,7 @@ fn empty_scoped_modifier_drops_rule_not_match_all() {
 			..Default::default()
 		};
 		assert!(
-			!e.check("corp.example", "A", &some_client).is_blocked(),
+			!e.check("corp.example", TYPE_A, &some_client).is_blocked(),
 			"empty modifier must not match-all: {rule:?}"
 		);
 	}
@@ -446,8 +450,8 @@ fn empty_scoped_modifier_drops_rule_not_match_all() {
 		ip: Some("10.0.0.2".parse().unwrap()),
 		..Default::default()
 	};
-	assert!(e.check("corp.example", "A", &target).is_blocked());
-	assert!(!e.check("corp.example", "A", &other).is_blocked());
+	assert!(e.check("corp.example", TYPE_A, &target).is_blocked());
+	assert!(!e.check("corp.example", TYPE_A, &other).is_blocked());
 }
 
 #[test]
@@ -463,12 +467,12 @@ fn cosmetic_rules_are_skipped() {
 		let e = compile_one(rule);
 		assert_eq!(e.len(), 0, "cosmetic rule should be skipped: {rule:?}");
 		assert!(
-			!e.check("example.com", "A", &ci()).is_blocked(),
+			!e.check("example.com", TYPE_A, &ci()).is_blocked(),
 			"cosmetic rule must not block the domain: {rule:?}"
 		);
 	}
 	let e = compile_one("0.0.0.0 ads.example.com ## inline note");
-	assert!(e.check("ads.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("ads.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -491,7 +495,7 @@ fn oversized_regex_rule_rejected() {
 	let e = compile_one(&format!("/{long}/"));
 	assert_eq!(e.len(), 0, "over-long regex rule should be dropped");
 	let e = compile_one(r"/^ads\d+\./");
-	assert!(e.check("ads42.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("ads42.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -502,13 +506,13 @@ fn many_regex_fallback_rules_match_across_chunks() {
 	}
 	let e = compile_one(&text);
 	assert_eq!(e.len(), 600);
-	assert!(e.check("ads0.example.com", "A", &ci()).is_blocked());
-	assert!(e.check("ads599.example.com", "A", &ci()).is_blocked());
-	assert!(!e.check("safe.example.com", "A", &ci()).is_blocked());
+	assert!(e.check("ads0.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("ads599.example.com", TYPE_A, &ci()).is_blocked());
+	assert!(!e.check("safe.example.com", TYPE_A, &ci()).is_blocked());
 }
 
 fn blocking_rule(engine: &crate::engine::FilterEngine, domain: &str) -> (u32, String) {
-	match engine.check(domain, "A", &ci()) {
+	match engine.check(domain, TYPE_A, &ci()) {
 		Verdict::Block(info) => (info.list_id, info.rule),
 		other => panic!("expected {domain} to be blocked, got {other:?}"),
 	}
@@ -554,8 +558,8 @@ fn read_list_skips_only_undecodable_lines() {
 	let stats = c.read_list(1, "l", text.as_slice()).unwrap();
 	assert_eq!((stats.rules, stats.errors), (2, 1));
 	let e = c.build().0;
-	assert!(e.check("a.test", "A", &ci()).is_blocked());
-	assert!(e.check("c.test", "A", &ci()).is_blocked());
+	assert!(e.check("a.test", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("c.test", TYPE_A, &ci()).is_blocked());
 }
 
 #[test]
@@ -587,9 +591,9 @@ fn earliest_of_equal_rules_wins_across_storage_kinds() {
 #[test]
 fn closest_domain_wins_among_equal_priorities() {
 	let e = compile_one("||example.test^$dnsrewrite=1.1.1.1\n||deep.example.test^");
-	assert!(e.check("deep.example.test", "A", &ci()).is_blocked());
+	assert!(e.check("deep.example.test", TYPE_A, &ci()).is_blocked());
 	assert!(matches!(
-		e.check("example.test", "A", &ci()),
+		e.check("example.test", TYPE_A, &ci()),
 		Verdict::Rewrite { .. }
 	));
 }
@@ -599,10 +603,10 @@ fn rules_overriding_a_rewrite_are_not_redundant() {
 	let e = compile_one(
 		"||example.test^$dnsrewrite=1.1.1.1\n||deep.example.test^\n0.0.0.0 host.example.test\n||test^",
 	);
-	assert!(e.check("deep.example.test", "A", &ci()).is_blocked());
-	assert!(e.check("host.example.test", "A", &ci()).is_blocked());
+	assert!(e.check("deep.example.test", TYPE_A, &ci()).is_blocked());
+	assert!(e.check("host.example.test", TYPE_A, &ci()).is_blocked());
 	assert!(matches!(
-		e.check("other.example.test", "A", &ci()),
+		e.check("other.example.test", TYPE_A, &ci()),
 		Verdict::Rewrite { .. }
 	));
 }
@@ -611,7 +615,7 @@ fn rules_overriding_a_rewrite_are_not_redundant() {
 fn internationalized_rewrite_target() {
 	let e = compile_one("||a.test^$dnsrewrite=Bücher.example");
 	assert!(matches!(
-		e.check("a.test", "A", &ci()),
+		e.check("a.test", TYPE_A, &ci()),
 		Verdict::Rewrite { data: RewriteData::Cname(t), .. } if t == "xn--bcher-kva.example"
 	));
 }
