@@ -80,21 +80,22 @@ pub fn dnssec_ok(msg: &Message) -> bool {
 /// maximum advertised EDNS UDP payload.
 pub(crate) const MAX_UDP_PAYLOAD: u16 = 4096;
 
-/// drops unkeyed EDNS options and clamps the advertised payload.
-pub fn normalize_upstream_edns(msg: &mut Message) {
+/// returns the message without unkeyed EDNS options and with its advertised payload clamped.
+pub fn normalize_upstream_edns(mut msg: Message) -> Message {
 	let Some(edns) = msg.edns.as_ref() else {
-		return;
+		return msg;
 	};
 	let has_options = !edns.options().options.is_empty();
 	let over_max = edns.max_payload() > MAX_UDP_PAYLOAD;
 	if !has_options && !over_max {
-		return;
+		return msg;
 	}
 	let mut clean = Edns::new();
 	clean.set_version(edns.version());
 	clean.set_max_payload(edns.max_payload().min(MAX_UDP_PAYLOAD));
 	clean.set_dnssec_ok(edns.flags().dnssec_ok);
 	msg.set_edns(clean);
+	msg
 }
 
 /// encode a DNS message to wire format.
@@ -202,7 +203,7 @@ mod tests {
 		msg.set_edns(edns);
 		assert!(!msg.edns.as_ref().unwrap().options().options.is_empty());
 
-		normalize_upstream_edns(&mut msg);
+		let msg = normalize_upstream_edns(msg);
 
 		let e = msg.edns.as_ref().expect("EDNS envelope is kept");
 		assert!(
@@ -215,9 +216,9 @@ mod tests {
 
 	#[test]
 	fn normalize_is_a_noop_without_edns() {
-		let mut msg = query(1, "a.com", true, RecordType::A);
+		let msg = query(1, "a.com", true, RecordType::A);
 		assert!(msg.edns.is_none());
-		normalize_upstream_edns(&mut msg);
+		let msg = normalize_upstream_edns(msg);
 		assert!(
 			msg.edns.is_none(),
 			"a query with no OPT record is untouched"
@@ -234,7 +235,7 @@ mod tests {
 		edns.set_dnssec_ok(true);
 		msg.set_edns(edns);
 
-		normalize_upstream_edns(&mut msg);
+		let msg = normalize_upstream_edns(msg);
 
 		let e = msg.edns.as_ref().expect("EDNS envelope is kept");
 		assert_eq!(

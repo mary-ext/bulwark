@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bulwark_config::Config;
-use bulwark_engine::cache::DnsCache;
+use bulwark_engine::cache::{CacheSettings, DnsCache};
 use bulwark_engine::clients::ClientMatcher;
-use bulwark_engine::querylog::QueryLog;
-use bulwark_engine::stats::Stats;
+use bulwark_engine::querylog::{QueryLog, QueryLogSettings};
+use bulwark_engine::stats::{Stats, StatsSettings};
 use bulwark_engine::{Engine, EngineState};
-use bulwark_filter::Compiler;
-use bulwark_upstream::{PoolEntry, PoolSettings, UpstreamPool};
+use bulwark_filter::engine::FilterEngine;
+use bulwark_filter::list::Compiler;
+use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
 use tokio::sync::RwLock;
 
 use crate::auth::SessionSigner;
@@ -77,10 +78,7 @@ pub fn read_list_text(paths: &Paths, id: u32) -> String {
 
 /// compile the filter engine from custom rules + enabled lists on disk.
 /// returns the engine plus per-list rule counts (list_id → rule count).
-pub fn compile_filters(
-	cfg: &Config,
-	paths: &Paths,
-) -> (bulwark_filter::FilterEngine, Vec<(u32, usize)>) {
+pub fn compile_filters(cfg: &Config, paths: &Paths) -> (FilterEngine, Vec<(u32, usize)>) {
 	let mut c = Compiler::new();
 	c.add_list(0, "Custom rules", &cfg.filtering.custom_rules);
 	for l in &cfg.filtering.lists {
@@ -140,32 +138,38 @@ pub async fn build_engine_state(
 	})
 }
 
+fn cache_settings(cfg: &Config) -> CacheSettings {
+	CacheSettings {
+		enabled: cfg.cache.enabled,
+		capacity: cfg.cache.size,
+		min_ttl: cfg.cache.min_ttl_secs,
+		max_ttl: cfg.cache.max_ttl_secs,
+		stale_max_age: cfg.cache.optimistic_max_age_secs,
+	}
+}
+
+fn query_log_settings(cfg: &Config) -> QueryLogSettings {
+	QueryLogSettings {
+		enabled: cfg.query_log.enabled,
+		anonymize: cfg.privacy.anonymize_client_ips,
+	}
+}
+
+fn stats_settings(cfg: &Config) -> StatsSettings {
+	StatsSettings {
+		enabled: cfg.stats.enabled,
+		anonymize: cfg.privacy.anonymize_client_ips,
+		retention_days: cfg.stats.retention_days,
+	}
+}
+
 /// build the engine + cache/log/stats at startup from config.
 pub async fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Engine>> {
 	let state = build_engine_state(cfg, paths, None).await?;
-	let cache = Arc::new(DnsCache::new(
-		cfg.cache.size,
-		cfg.cache.min_ttl_secs,
-		cfg.cache.max_ttl_secs,
-		cfg.cache.optimistic_max_age_secs,
-	));
-	cache.reconfigure(
-		cfg.cache.enabled,
-		cfg.cache.size,
-		cfg.cache.min_ttl_secs,
-		cfg.cache.max_ttl_secs,
-		cfg.cache.optimistic_max_age_secs,
-	);
+	let cache = Arc::new(DnsCache::new(cache_settings(cfg)));
 	cache.set_store_summaries(cfg.query_log.enabled);
-	let log = Arc::new(QueryLog::new(
-		cfg.query_log.enabled,
-		cfg.privacy.anonymize_client_ips,
-	));
-	let stats = Arc::new(Stats::new(
-		cfg.stats.enabled,
-		cfg.stats.retention_days,
-		cfg.privacy.anonymize_client_ips,
-	));
+	let log = Arc::new(QueryLog::new(query_log_settings(cfg)));
+	let stats = Arc::new(Stats::new(stats_settings(cfg)));
 	Ok(Engine::new(state, cache, log, stats))
 }
 
@@ -189,26 +193,11 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 	new_cfg.save(&state.paths.config).context("saving config")?;
 	state.engine.swap_state(engine_state);
 
-	state.engine.cache().reconfigure(
-		new_cfg.cache.enabled,
-		new_cfg.cache.size,
-		new_cfg.cache.min_ttl_secs,
-		new_cfg.cache.max_ttl_secs,
-		new_cfg.cache.optimistic_max_age_secs,
-	);
-	state
-		.engine
-		.cache()
-		.set_store_summaries(new_cfg.query_log.enabled);
-	state.engine.log().reconfigure(
-		new_cfg.query_log.enabled,
-		new_cfg.privacy.anonymize_client_ips,
-	);
-	state.engine.stats().reconfigure(
-		new_cfg.stats.enabled,
-		new_cfg.stats.retention_days,
-		new_cfg.privacy.anonymize_client_ips,
-	);
+	let cache = state.engine.cache();
+	cache.reconfigure(cache_settings(&new_cfg));
+	cache.set_store_summaries(new_cfg.query_log.enabled);
+	state.engine.log().reconfigure(query_log_settings(&new_cfg));
+	state.engine.stats().reconfigure(stats_settings(&new_cfg));
 
 	*state.config.write().await = new_cfg;
 	Ok(())
@@ -235,7 +224,7 @@ fn restrict_to_owner(path: &std::path::Path) {
 #[cfg(not(unix))]
 fn restrict_to_owner(_path: &std::path::Path) {}
 
-/// resolve an env-or-default socket override, for testing on non-privileged
+/// overwrites the binds in `cfg` with any set in the environment, for testing on non-privileged
 /// ports without editing config.
 pub fn apply_env_overrides(cfg: &mut Config) {
 	if let Ok(v) = std::env::var("BULWARK_DNS_BIND") {

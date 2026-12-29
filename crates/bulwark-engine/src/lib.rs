@@ -18,8 +18,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use bulwark_config::BlockingMode;
-use bulwark_filter::{ClientInfo, FilterEngine, MatchInfo, Verdict};
-use bulwark_upstream::{QueryKey, UpstreamPool};
+use bulwark_filter::engine::{FilterEngine, MatchInfo, Verdict};
+use bulwark_filter::rule::ClientInfo;
+use bulwark_upstream::pool::UpstreamPool;
+use bulwark_upstream::transport::{dnssec_ok, QueryKey};
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::svcb::{SvcParamValue, SVCB};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
@@ -40,6 +42,13 @@ pub struct EngineState {
 	pub block_v4: Ipv4Addr,
 	pub block_v6: Ipv6Addr,
 	pub blocked_ttl: u32,
+}
+
+impl EngineState {
+	/// whether response-filter verdicts are the same for every client and so can be cached.
+	fn memoizes_verdicts(&self) -> bool {
+		self.filtering_enabled && !self.filter.has_client_dependent_rules()
+	}
 }
 
 /// the DNS engine.
@@ -165,6 +174,19 @@ fn cached_answers(resp: &CachedResponse) -> Vec<Record> {
 			.unwrap_or_default(),
 		CachedResponse::Message(m) => m.answers.clone(),
 	}
+}
+
+/// resolves a CNAME rewrite target's answers; empty if resolution fails.
+async fn resolve_cname(pool: &UpstreamPool, target: Name, rtype: RecordType) -> Vec<Record> {
+	let mut message = Message::new(rand::random(), MessageType::Query, OpCode::Query);
+	message.metadata.recursion_desired = true;
+	let mut query = Query::query(target, rtype);
+	query.set_query_class(DNSClass::IN);
+	message.queries.push(query);
+	pool.resolve(&message)
+		.await
+		.map(|resolved| resolved.message.answers)
+		.unwrap_or_default()
 }
 
 /// returns a borrowed label for common response codes.
@@ -311,8 +333,8 @@ impl Engine {
 							mut message,
 							target,
 						} => {
-							self.resolve_cname(&state.pool, &mut message, target, rtype)
-								.await;
+							let answers = resolve_cname(&state.pool, target, rtype).await;
+							message.answers.extend(answers);
 							message
 						}
 					};
@@ -348,8 +370,6 @@ impl Engine {
 				None
 			};
 
-			let memoize = state.filtering_enabled && !state.filter.has_client_dependent_rules();
-
 			if let Some(info) = block_info {
 				// synthesize blocks from current settings, not cached settings.
 				let Some(query) = lazy.into_message() else {
@@ -363,7 +383,7 @@ impl Engine {
 					state.blocked_ttl,
 				);
 				if hit.freshness.requires_refresh() {
-					self.spawn_refresh(&state, memoize, Lazy::Msg(query), key.clone());
+					self.spawn_refresh(&state, Lazy::Msg(query), key.clone());
 				}
 				let action = QueryAction::Blocked {
 					rule: info.rule,
@@ -373,7 +393,7 @@ impl Engine {
 			}
 
 			if hit.freshness.requires_refresh() {
-				self.spawn_refresh(&state, memoize, lazy, key.clone());
+				self.spawn_refresh(&state, lazy, key.clone());
 			}
 			return match hit.response {
 				CachedResponse::Wire {
@@ -396,7 +416,7 @@ impl Engine {
 
 				// cache raw answers; synthetic blocks depend on current client settings.
 				let client_filtered = state.filtering_enabled && client.filtering_enabled;
-				let memoize = state.filtering_enabled && !state.filter.has_client_dependent_rules();
+				let memoize = state.memoizes_verdicts();
 				let generation = state.filter.content_hash();
 
 				let this_block = if client_filtered {
@@ -409,7 +429,7 @@ impl Engine {
 					if memoize {
 						let verdict = ResponseVerdict::block(info.clone(), generation);
 						self.cache
-							.insert_with_verdict(key, &resolved.message, Some(verdict));
+							.insert_with_verdict(key, &resolved.message, verdict);
 					} else {
 						self.cache.insert(key, &resolved.message);
 					}
@@ -460,28 +480,9 @@ impl Engine {
 		}
 	}
 
-	/// resolve a CNAME rewrite target and append its A/AAAA answers.
-	async fn resolve_cname(
-		&self,
-		pool: &UpstreamPool,
-		message: &mut Message,
-		target: Name,
-		rtype: RecordType,
-	) {
-		let mut q = Message::new(rand::random(), MessageType::Query, OpCode::Query);
-		q.metadata.recursion_desired = true;
-		let mut query = Query::query(target, rtype);
-		query.set_query_class(DNSClass::IN);
-		q.queries.push(query);
-		if let Ok(resolved) = pool.resolve(&q).await {
-			for ans in resolved.message.answers {
-				message.answers.push(ans);
-			}
-		}
-	}
-
 	/// refreshes a stale entry in the background.
-	fn spawn_refresh(&self, state: &EngineState, memoize: bool, lazy: Lazy, key: QueryKey) {
+	fn spawn_refresh(&self, state: &EngineState, lazy: Lazy, key: QueryKey) {
+		let memoize = state.memoizes_verdicts();
 		let cache = self.cache.clone();
 		let pool = state.pool.clone();
 		let filter = state.filter.clone();
@@ -511,7 +512,7 @@ impl Engine {
 					Some(info) => ResponseVerdict::block(info, generation),
 					None => ResponseVerdict::clean(generation),
 				};
-				cache.insert_with_verdict(key, &resolved.message, Some(verdict));
+				cache.insert_with_verdict(key, &resolved.message, verdict);
 			} else {
 				cache.insert(key, &resolved.message);
 			}
@@ -708,7 +709,7 @@ impl QueryFields {
 			class: q.query_class(),
 			qname_display,
 			name_lower,
-			dnssec_ok: bulwark_upstream::dnssec_ok(m),
+			dnssec_ok: dnssec_ok(m),
 			checking_disabled: m.metadata.checking_disabled,
 		})
 	}

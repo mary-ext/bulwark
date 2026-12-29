@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{middleware, Json, Router};
@@ -11,14 +11,22 @@ use bulwark_config::{
 	BlockingMode, CacheConfig, ClientConfig, Config, FilterListConfig, PrivacyConfig,
 	QueryLogConfig, ServerConfig, StatsConfig, UpstreamsConfig,
 };
-use bulwark_filter::{ClientInfo, Verdict};
-use bulwark_upstream::{test_spec, UpstreamSpec};
+use bulwark_engine::querylog::LogFilter;
+use bulwark_filter::engine::{MatchInfo, Verdict};
+use bulwark_filter::rule::ClientInfo;
+use bulwark_upstream::pool::test_spec;
+use bulwark_upstream::spec::UpstreamSpec;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::app::{apply_config, write_list_text, AppState};
-use crate::auth::{hash_password, verify_password, SessionVerdict, SESSION_COOKIE};
-use crate::dto::{LogEntryView, QueryLogResponse, StatsResponse, UpstreamStatDto};
+use crate::auth::{
+	hash_password, verify_password, SessionVerdict, SESSION_COOKIE, SESSION_TTL_SECS,
+};
+use crate::dto::{LogEntryNames, LogEntryView, QueryLogResponse, StatsResponse, UpstreamStatDto};
+use crate::store::PageRange;
+
+// #region responses
 
 /// API error type that renders as a JSON `{ "error": ... }` body.
 pub enum ApiError {
@@ -165,9 +173,8 @@ async fn require_auth(
 		SessionVerdict::Valid => next.run(request).await,
 		SessionVerdict::Refresh => {
 			let mut resp = next.run(request).await;
-			let cookie = session_cookie(&state.sessions.issue(), is_https(&headers));
-			resp.headers_mut()
-				.insert(header::SET_COOKIE, cookie.parse().unwrap());
+			let cookie = session_cookie(&state.sessions.issue(), &headers);
+			resp.headers_mut().insert(header::SET_COOKIE, cookie);
 			resp
 		}
 	}
@@ -211,15 +218,19 @@ pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Json<S
 	})
 }
 
-fn session_cookie(token: &str, secure: bool) -> String {
+/// builds the session cookie, marked `Secure` when the request arrived over HTTPS.
+fn session_cookie(token: &str, request_headers: &HeaderMap) -> HeaderValue {
 	let mut c = format!(
-		"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
-		crate::auth::SESSION_TTL_SECS
+		"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECS}"
 	);
-	if secure {
+	if is_https(request_headers) {
 		c.push_str("; Secure");
 	}
-	c
+	cookie_value(&c)
+}
+
+fn cookie_value(cookie: &str) -> HeaderValue {
+	HeaderValue::from_str(cookie).expect("session cookies are visible ASCII")
 }
 
 /// detects HTTPS from `X-Forwarded-Proto` for cookie security flags.
@@ -262,14 +273,8 @@ pub async fn setup(
 	cfg.auth.password_hash = Some(hash);
 	apply_config(&state, cfg).await.map_err(internal)?;
 
-	let secure = is_https(&headers);
-	let token = state.sessions.issue();
-	let mut out = HeaderMap::new();
-	out.insert(
-		header::SET_COOKIE,
-		session_cookie(&token, secure).parse().unwrap(),
-	);
-	Ok((out, OkResponse::ok()).into_response())
+	let cookie = session_cookie(&state.sessions.issue(), &headers);
+	Ok(([(header::SET_COOKIE, cookie)], OkResponse::ok()).into_response())
 }
 
 #[utoipa::path(
@@ -298,14 +303,8 @@ pub async fn login(
 	if !ok {
 		return Err(ApiError::Unauthorized);
 	}
-	let secure = is_https(&headers);
-	let token = state.sessions.issue();
-	let mut out = HeaderMap::new();
-	out.insert(
-		header::SET_COOKIE,
-		session_cookie(&token, secure).parse().unwrap(),
-	);
-	Ok((out, OkResponse::ok()).into_response())
+	let cookie = session_cookie(&state.sessions.issue(), &headers);
+	Ok(([(header::SET_COOKIE, cookie)], OkResponse::ok()).into_response())
 }
 
 #[utoipa::path(
@@ -315,14 +314,8 @@ pub async fn login(
     responses((status = 200, body = OkResponse, description = "Session cleared"))
 )]
 pub async fn logout() -> Response {
-	let mut out = HeaderMap::new();
-	out.insert(
-		header::SET_COOKIE,
-		format!("{SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0")
-			.parse()
-			.unwrap(),
-	);
-	(out, OkResponse::ok()).into_response()
+	let cookie = cookie_value(&format!("{SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0"));
+	([(header::SET_COOKIE, cookie)], OkResponse::ok()).into_response()
 }
 
 #[utoipa::path(
@@ -842,7 +835,7 @@ pub async fn check_domain(
 	let ci = ClientInfo::default();
 	let verdict = filter.check(&domain, &qtype, &ci);
 	let names = list_names(&*state.config.read().await);
-	let attribute = |info: bulwark_filter::MatchInfo, action: &str| CheckResponse {
+	let attribute = |info: MatchInfo, action: &str| CheckResponse {
 		action: action.into(),
 		rule: Some(info.rule),
 		list_name: names.get(&info.list_id).cloned(),
@@ -1059,15 +1052,19 @@ pub async fn get_querylog(
 	State(state): State<AppState>,
 	Query(q): Query<LogQuery>,
 ) -> ApiResult<Json<QueryLogResponse>> {
-	let filter = bulwark_engine::querylog::LogFilter {
+	let filter = LogFilter {
 		search: q.search,
 		client: q.client,
 		blocked_only: q.blocked_only,
 	};
+	let range = PageRange {
+		offset: q.offset,
+		limit: q.limit.min(1000),
+	};
 	let clients = state.engine.clients();
 	let page = state
 		.store
-		.query(&filter, q.offset, q.limit.min(1000), &clients)
+		.query(&filter, range, &clients)
 		.await
 		.map_err(internal)?;
 
@@ -1076,9 +1073,11 @@ pub async fn get_querylog(
 		.entries
 		.into_iter()
 		.map(|entry| {
-			let list_name = entry.list_id().and_then(|id| names.get(&id).cloned());
-			let client_name = clients.name_for_str(&entry.client_ip).map(str::to_string);
-			LogEntryView::new(entry, list_name, client_name)
+			let names = LogEntryNames {
+				client: clients.name_for_str(&entry.client_ip).map(str::to_string),
+				list: entry.list_id().and_then(|id| names.get(&id).cloned()),
+			};
+			LogEntryView::new(entry, names)
 		})
 		.collect();
 	Ok(Json(QueryLogResponse {
@@ -1193,8 +1192,9 @@ mod tests {
 
 	#[test]
 	fn secure_flag_only_when_https() {
-		assert!(session_cookie("t", true).contains("; Secure"));
-		assert!(!session_cookie("t", false).contains("Secure"));
+		let cookie = |headers| session_cookie("t", &headers).to_str().unwrap().to_string();
+		assert!(cookie(hm(&[("x-forwarded-proto", "https")])).contains("; Secure"));
+		assert!(!cookie(hm(&[])).contains("Secure"));
 		assert!(is_https(&hm(&[("x-forwarded-proto", "https")])));
 		assert!(!is_https(&hm(&[("x-forwarded-proto", "http")])));
 		assert!(!is_https(&hm(&[])));

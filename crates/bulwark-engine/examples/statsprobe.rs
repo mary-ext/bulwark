@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use bulwark_engine::clients::ClientMatcher;
 use bulwark_engine::querylog::{QueryAction, QueryLogEntry};
-use bulwark_engine::stats::Stats;
+use bulwark_engine::stats::{Stats, StatsSettings};
 
 #[global_allocator]
 static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -31,7 +31,7 @@ fn main() {
 	let distinct: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(200_000);
 	let legacy_cap: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(50_000);
 	let base = allocated();
-	let stats = Stats::new(true, 30, false);
+	let stats = Stats::new(StatsSettings::default());
 	for i in 0..distinct {
 		let q = format!("name{i}.example.com.");
 		let client = format!("10.{}.{}.{}", (i >> 16) & 0xff, (i >> 8) & 0xff, i & 0xff);

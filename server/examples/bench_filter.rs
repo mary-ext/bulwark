@@ -4,7 +4,8 @@
 
 use std::time::Instant;
 
-use bulwark_filter::{compile_one, ClientInfo};
+use bulwark_filter::list::compile_one;
+use bulwark_filter::rule::ClientInfo;
 
 fn main() {
 	let mut text = String::new();
@@ -36,7 +37,7 @@ fn main() {
 	println!("match:    {n} lookups hits={hits} {d:?} ({:?}/q)", d / n);
 	let t2 = Instant::now();
 	for i in 0..n {
-		let host = format!("legit{}.good-domain.example", i);
+		let host = format!("legit{i}.good-domain.example");
 		let _ = engine.check(&host, "A", &ci);
 	}
 	let d2 = t2.elapsed();

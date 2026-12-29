@@ -12,7 +12,7 @@ fn is_token_char(b: u8) -> bool {
 fn fast_hash(s: &[u8]) -> u32 {
 	let mut h: u32 = 0x811c_9dc5;
 	for &b in s {
-		h ^= b.to_ascii_lowercase() as u32;
+		h ^= u32::from(b.to_ascii_lowercase());
 		h = h.wrapping_mul(0x0100_0193);
 	}
 	h

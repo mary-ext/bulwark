@@ -1,6 +1,6 @@
 //! plain DNS transports: UDP (with TCP fallback on truncation) and TCP.
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,11 +51,9 @@ pub(crate) async fn write_tcp_bytes<W>(stream: &mut W, bytes: &[u8]) -> Result<(
 where
 	W: tokio::io::AsyncWrite + Unpin,
 {
-	if bytes.len() > u16::MAX as usize {
-		return Err(UpstreamError::Proto("message too large for TCP".into()));
-	}
-	let len = (bytes.len() as u16).to_be_bytes();
-	stream.write_all(&len).await.map_err(io)?;
+	let len = u16::try_from(bytes.len())
+		.map_err(|_| UpstreamError::Proto("message too large for TCP".into()))?;
+	stream.write_all(&len.to_be_bytes()).await.map_err(io)?;
 	stream.write_all(bytes).await.map_err(io)?;
 	stream.flush().await.map_err(io)?;
 	Ok(())
@@ -194,9 +192,9 @@ impl UdpTransport {
 	/// connects an ephemeral socket to the upstream.
 	async fn dial(&self) -> Result<UdpSocket> {
 		let bind: SocketAddr = if self.addr.is_ipv4() {
-			"0.0.0.0:0".parse().unwrap()
+			SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
 		} else {
-			"[::]:0".parse().unwrap()
+			SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
 		};
 		let sock = UdpSocket::bind(bind).await.map_err(io)?;
 		sock.connect(self.addr).await.map_err(io)?;

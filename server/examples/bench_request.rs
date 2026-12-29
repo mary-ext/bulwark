@@ -13,13 +13,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bulwark_config::{BlockingMode, ClientConfig};
-use bulwark_engine::cache::{CachedResponse, DnsCache};
+use bulwark_engine::cache::{CacheSettings, CachedResponse, DnsCache};
 use bulwark_engine::clients::ClientMatcher;
-use bulwark_engine::querylog::QueryLog;
-use bulwark_engine::stats::Stats;
+use bulwark_engine::querylog::{QueryLog, QueryLogSettings};
+use bulwark_engine::stats::{Stats, StatsSettings};
 use bulwark_engine::{Engine, EngineResponse, EngineState, Ingress};
-use bulwark_filter::{ClientInfo, Compiler, FilterEngine};
-use bulwark_upstream::{PoolEntry, PoolSettings, QueryKey, UpstreamPool};
+use bulwark_filter::engine::FilterEngine;
+use bulwark_filter::list::Compiler;
+use bulwark_filter::rule::ClientInfo;
+use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
+use bulwark_upstream::transport::QueryKey;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::A;
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
@@ -224,7 +227,6 @@ async fn mock_upstream(delay: Duration) -> (SocketAddr, Arc<AtomicU64>) {
 	(addr, count)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn build_engine(
 	filter: Arc<FilterEngine>,
 	upstream: SocketAddr,
@@ -259,9 +261,17 @@ async fn build_engine(
 	};
 	let engine = Engine::new(
 		state,
-		Arc::new(DnsCache::new(100_000, 0, max_ttl, stale_max_age)),
-		Arc::new(QueryLog::new(true, false)),
-		Arc::new(Stats::new(true, 24, false)),
+		Arc::new(DnsCache::new(CacheSettings {
+			capacity: 100_000,
+			max_ttl,
+			stale_max_age,
+			..Default::default()
+		})),
+		Arc::new(QueryLog::new(QueryLogSettings::default())),
+		Arc::new(Stats::new(StatsSettings {
+			retention_days: 24,
+			..Default::default()
+		})),
 	);
 	attach_drained_sink(&engine);
 	engine
@@ -271,11 +281,15 @@ fn attach_drained_sink(engine: &Arc<Engine>) {
 	engine.log().set_sink(tx);
 	tokio::spawn(async move { while rx.recv().await.is_some() {} });
 }
+struct Observability {
+	stats: bool,
+	log: bool,
+}
+
 async fn build_engine_obs(
 	filter: Arc<FilterEngine>,
 	upstream: SocketAddr,
-	stats_on: bool,
-	log_on: bool,
+	observability: Observability,
 ) -> Arc<Engine> {
 	let pool = Arc::new(
 		UpstreamPool::build(
@@ -303,11 +317,22 @@ async fn build_engine_obs(
 	};
 	let engine = Engine::new(
 		state,
-		Arc::new(DnsCache::new(100_000, 0, 0, 3600)),
-		Arc::new(QueryLog::new(log_on, false)),
-		Arc::new(Stats::new(stats_on, 24, false)),
+		Arc::new(DnsCache::new(CacheSettings {
+			capacity: 100_000,
+			stale_max_age: 3600,
+			..Default::default()
+		})),
+		Arc::new(QueryLog::new(QueryLogSettings {
+			enabled: observability.log,
+			..Default::default()
+		})),
+		Arc::new(Stats::new(StatsSettings {
+			enabled: observability.stats,
+			retention_days: 24,
+			..Default::default()
+		})),
 	);
-	if log_on {
+	if observability.log {
 		attach_drained_sink(&engine);
 	}
 	engine
@@ -341,7 +366,7 @@ fn report(label: &str, mut ns: Vec<u64>) {
 	}
 	ns.sort_unstable();
 	let n = ns.len();
-	let sum: u128 = ns.iter().map(|&x| x as u128).sum();
+	let sum: u128 = ns.iter().map(|&x| u128::from(x)).sum();
 	let mean = sum as f64 / n as f64;
 	let pct = |q: f64| ns[(((n as f64) * q) as usize).min(n - 1)];
 	println!(
@@ -521,7 +546,7 @@ fn phase1_stage_profile(filter: &FilterEngine, blocked: &[String]) {
 	let t = Instant::now();
 	let mut acc = 0usize;
 	for _ in 0..n {
-		acc += empty_matcher.identify(ip).filtering_enabled as usize;
+		acc += usize::from(empty_matcher.identify(ip).filtering_enabled);
 	}
 	println!(
 		"  {:<28} {:>6} ns/op  (sink={acc})",
@@ -531,7 +556,7 @@ fn phase1_stage_profile(filter: &FilterEngine, blocked: &[String]) {
 	let t = Instant::now();
 	let mut acc = 0usize;
 	for _ in 0..n {
-		acc += populated_matcher.identify(ip).filtering_enabled as usize;
+		acc += usize::from(populated_matcher.identify(ip).filtering_enabled);
 	}
 	println!(
 		"  {:<28} {:>6} ns/op  (sink={acc})",
@@ -604,7 +629,7 @@ async fn phase2_scenarios(
 	let pop = (0..n).map(|i| POPULAR[i % POPULAR.len()].to_string());
 	let (warm, timed) = warm_then_time(many(pop, RecordType::A));
 	scenario(&engine, "popular set (warm cache)", warm, timed).await;
-	let nx_warm = (0..64).map(|i| format!("nx-{}.bench.example", i));
+	let nx_warm = (0..64).map(|i| format!("nx-{i}.bench.example"));
 	let nx = (0..n).map(|i| format!("nx-{}.bench.example", i % 64));
 	scenario(
 		&engine,
@@ -666,7 +691,15 @@ async fn phase2_scenarios(
 
 async fn phase2b_finalize(filter: Arc<FilterEngine>, upstream: SocketAddr, n: usize) {
 	println!("\n== Phase 2b: finalize() cost on the cache-hit path (obs on vs off) ==");
-	let on = build_engine_obs(filter.clone(), upstream, true, true).await;
+	let on = build_engine_obs(
+		filter.clone(),
+		upstream,
+		Observability {
+			stats: true,
+			log: true,
+		},
+	)
+	.await;
 	let _ = on
 		.handle(ingress(query("fin-hot.example.", RecordType::A)), local())
 		.await;
@@ -678,7 +711,15 @@ async fn phase2b_finalize(filter: Arc<FilterEngine>, upstream: SocketAddr, n: us
 		many(hot, RecordType::A),
 	)
 	.await;
-	let off = build_engine_obs(filter.clone(), upstream, false, false).await;
+	let off = build_engine_obs(
+		filter.clone(),
+		upstream,
+		Observability {
+			stats: false,
+			log: false,
+		},
+	)
+	.await;
 	let _ = off
 		.handle(ingress(query("fin-hot.example.", RecordType::A)), local())
 		.await;
@@ -690,7 +731,15 @@ async fn phase2b_finalize(filter: Arc<FilterEngine>, upstream: SocketAddr, n: us
 		many(hot, RecordType::A),
 	)
 	.await;
-	let stats_only = build_engine_obs(filter.clone(), upstream, true, false).await;
+	let stats_only = build_engine_obs(
+		filter.clone(),
+		upstream,
+		Observability {
+			stats: true,
+			log: false,
+		},
+	)
+	.await;
 	let _ = stats_only
 		.handle(ingress(query("fin-hot.example.", RecordType::A)), local())
 		.await;
@@ -703,7 +752,15 @@ async fn phase2b_finalize(filter: Arc<FilterEngine>, upstream: SocketAddr, n: us
 	)
 	.await;
 
-	let log_only = build_engine_obs(filter.clone(), upstream, false, true).await;
+	let log_only = build_engine_obs(
+		filter.clone(),
+		upstream,
+		Observability {
+			stats: false,
+			log: true,
+		},
+	)
+	.await;
 	let _ = log_only
 		.handle(ingress(query("fin-hot.example.", RecordType::A)), local())
 		.await;
@@ -791,7 +848,7 @@ fn phase2d_log_microbench() {
 		let e = make_entry();
 		e.client_ip.len() + e.question.len() + e.answers.iter().map(|s| s.len()).sum::<usize>()
 	});
-	let log = QueryLog::new(true, false);
+	let log = QueryLog::new(QueryLogSettings::default());
 	let (tx, mut rx) = tokio::sync::mpsc::channel(1 << 20);
 	log.set_sink(tx);
 	let mut buildpush = u128::MAX;
@@ -1060,7 +1117,10 @@ fn phase4_stats_contention(blocked: &[String]) {
 			move |e| old.record(e)
 		});
 
-		let new = Arc::new(Stats::new(true, 24, false));
+		let new = Arc::new(Stats::new(StatsSettings {
+			retention_days: 24,
+			..Default::default()
+		}));
 		let new_rate = run_record_bench(c, per_thread, entries.clone(), {
 			let new = new.clone();
 			move |e| new.record(e, None)
@@ -1102,7 +1162,10 @@ fn run_record_bench(
 }
 
 fn warm_cache(n_keys: usize) -> (Arc<DnsCache>, Arc<Vec<QueryKey>>) {
-	let cache = Arc::new(DnsCache::new(100_000, 0, 0, 0));
+	let cache = Arc::new(DnsCache::new(CacheSettings {
+		capacity: 100_000,
+		..Default::default()
+	}));
 	let mut keys = Vec::with_capacity(n_keys);
 	for i in 0..n_keys {
 		let name = format!("hot{i}.bench.example.");
@@ -1224,7 +1287,7 @@ fn parse_ab() {
 	}
 }
 async fn ingress_ab(n: usize) {
-	use bulwark_filter::Compiler;
+	use bulwark_filter::list::Compiler;
 	println!("\n== Ingress integration A/B: full cache-hit request, Fast vs Full (interleaved) ==");
 
 	let filter = Arc::new(Compiler::new().build().0);

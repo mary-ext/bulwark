@@ -4,7 +4,10 @@ use std::net::IpAddr;
 
 use regex::{Regex, RegexBuilder};
 
-use crate::rule::*;
+use crate::rule::{
+	Action, BuildRule, ClientFilter, ClientMatch, CtagFilter, DnsTypeFilter, Pattern, RewriteData,
+	RewriteRcode, Rule, RuleMods,
+};
 
 /// maximum source length of a regex rule.
 const MAX_REGEX_LEN: usize = 1000;
@@ -182,11 +185,11 @@ fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
 		rules.push(BuildRule {
 			rule: Rule {
 				id: 0,
+				list_id: 0,
 				raw: format!("{first} {host}"),
 				action,
 				pattern: Pattern::Exact(domain.clone()),
 				mods,
-				list_id: 0,
 			},
 			badfilter: false,
 			signature: format!("hosts|{domain}|{}", if block { "block" } else { "rewrite" }),
@@ -275,6 +278,7 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 	let rule = BuildRule {
 		rule: Rule {
 			id: 0,
+			list_id: 0,
 			raw: line.to_string(),
 			action,
 			pattern,
@@ -283,7 +287,6 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 			} else {
 				Some(Box::new(m))
 			},
-			list_id: 0,
 		},
 		badfilter,
 		signature,
@@ -328,27 +331,25 @@ fn parse_pattern(p: &str) -> Result<(Pattern, Vec<u32>), ParseError> {
 	}
 
 	let mut s = p;
-	let mut subdomain_anchor = false;
-	let mut start_anchor = false;
+	let mut anchors = Anchors::default();
 	if let Some(rest) = s.strip_prefix("||") {
-		subdomain_anchor = true;
+		anchors.subdomain = true;
 		s = rest;
 	} else if let Some(rest) = s.strip_prefix('|') {
-		start_anchor = true;
+		anchors.start = true;
 		s = rest;
 	}
-	let mut end_anchor = false;
 	if let Some(rest) = s.strip_suffix('^') {
-		end_anchor = true;
+		anchors.end = true;
 		s = rest;
 	} else if let Some(rest) = s.strip_suffix('|') {
-		end_anchor = true;
+		anchors.end = true;
 		s = rest;
 	}
 	let s = s.trim_end_matches('^'); // tolerate stray separators
 
 	if s.contains('*') || s.contains('^') {
-		let re = build_wildcard_regex(s, subdomain_anchor, start_anchor, end_anchor)?;
+		let re = build_wildcard_regex(s, anchors)?;
 		let tokens = crate::token::tokenize_pattern_safe(&s.to_ascii_lowercase());
 		return Ok((Pattern::Wildcard(re), tokens));
 	}
@@ -364,24 +365,30 @@ fn parse_pattern(p: &str) -> Result<(Pattern, Vec<u32>), ParseError> {
 	if !is_dns_hostname(&domain) {
 		return Err(ParseError::Invalid(format!("not a DNS hostname: {domain}")));
 	}
-	if start_anchor {
+	if anchors.start {
 		Ok((Pattern::Exact(domain), Vec::new()))
 	} else {
 		Ok((Pattern::Subdomain(domain), Vec::new()))
 	}
 }
 
+/// where an AdBlock pattern is pinned to the hostname.
+#[derive(Debug, Clone, Copy, Default)]
+struct Anchors {
+	/// `||`: the start of the hostname or of any label.
+	subdomain: bool,
+	/// `|` prefix: the start of the hostname.
+	start: bool,
+	/// `^` or `|` suffix: the end of the hostname.
+	end: bool,
+}
+
 /// compiles an AdBlock wildcard pattern to a hostname regex.
-fn build_wildcard_regex(
-	body: &str,
-	subdomain_anchor: bool,
-	start_anchor: bool,
-	end_anchor: bool,
-) -> Result<Regex, ParseError> {
+fn build_wildcard_regex(body: &str, anchors: Anchors) -> Result<Regex, ParseError> {
 	let mut re = String::from("(?i)");
-	if subdomain_anchor {
+	if anchors.subdomain {
 		re.push_str("(?:^|\\.)");
-	} else if start_anchor {
+	} else if anchors.start {
 		re.push('^');
 	}
 	for ch in body.chars() {
@@ -395,7 +402,7 @@ fn build_wildcard_regex(
 			c => re.push(c),
 		}
 	}
-	if end_anchor {
+	if anchors.end {
 		re.push('$');
 	}
 	compile_regex(&re)

@@ -13,16 +13,5 @@ pub mod spec;
 pub mod tlsconf;
 pub mod transport;
 
-pub use bootstrap::{Bootstrap, SharedBootstrap};
-pub use error::{Result, UpstreamError};
-pub use pool::{
-	test_spec, PoolEntry, PoolSettings, Resolved, Upstream, UpstreamPool, UpstreamStat,
-};
-pub use spec::{Host, TransportKind, UpstreamSpec};
-pub use transport::{dnssec_ok, QueryKey, Transport};
-
-#[cfg(feature = "test-trust-roots")]
-pub use tlsconf::test_roots::add_trust_root;
-
 #[cfg(test)]
 mod tests;

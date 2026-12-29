@@ -150,13 +150,11 @@ async fn serve_tcp_conn(
 			Some(b) => b,
 			None => return Ok(()),
 		};
-		if bytes.len() > u16::MAX as usize {
+		let Ok(len) = u16::try_from(bytes.len()) else {
 			return Ok(());
-		}
+		};
 		let write = async {
-			stream
-				.write_all(&(bytes.len() as u16).to_be_bytes())
-				.await?;
+			stream.write_all(&len.to_be_bytes()).await?;
 			stream.write_all(&bytes).await?;
 			stream.flush().await
 		};

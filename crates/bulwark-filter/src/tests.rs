@@ -1,7 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr};
 
-use crate::rule::*;
-use crate::*;
+use crate::engine::Verdict;
+use crate::list::{compile_one, Compiler};
+use crate::rule::{ClientInfo, RewriteData, RewriteRcode};
 
 fn ci<'a>() -> ClientInfo<'a> {
 	ClientInfo::default()

@@ -58,7 +58,7 @@ pub fn spawn_querylog_pruner(
 			if retention == 0 {
 				continue;
 			}
-			let cutoff = now_ms() - (retention as i64) * 86_400_000;
+			let cutoff = now_ms() - i64::from(retention) * 86_400_000;
 			match store.delete_older_than(cutoff).await {
 				Ok(n) if n > 0 => tracing::debug!(removed = n, "pruned old query-log entries"),
 				Ok(_) => {}

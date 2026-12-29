@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bulwark_upstream::{PoolEntry, PoolSettings, UpstreamPool};
+use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
 
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -258,7 +258,7 @@ async fn main() {
 	}
 	let burst_elapsed = t0.elapsed();
 	let lat = Arc::try_unwrap(lat).unwrap().into_inner();
-	println!("  burst of {burst} misses in {:?}", burst_elapsed);
+	println!("  burst of {burst} misses in {burst_elapsed:?}");
 	report("burst per-miss latency", lat);
 	mark("after burst", &mut rss);
 	println!("\n  idling {idle_secs}s with zero traffic ...");

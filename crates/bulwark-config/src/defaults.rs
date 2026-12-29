@@ -2,8 +2,6 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
-use crate::UpstreamsConfig;
-
 pub(crate) fn one() -> u32 {
 	1
 }
@@ -18,11 +16,11 @@ pub(crate) fn btrue() -> bool {
 }
 
 pub(crate) fn default_dns_bind() -> Vec<SocketAddr> {
-	vec!["0.0.0.0:53".parse().unwrap()]
+	vec![SocketAddr::from((Ipv4Addr::UNSPECIFIED, 53))]
 }
 
 pub(crate) fn default_http_bind() -> SocketAddr {
-	"0.0.0.0:3000".parse().unwrap()
+	SocketAddr::from((Ipv4Addr::UNSPECIFIED, 3000))
 }
 
 pub(crate) fn default_upstreams() -> String {
@@ -30,7 +28,10 @@ pub(crate) fn default_upstreams() -> String {
 }
 
 pub(crate) fn default_bootstrap() -> Vec<SocketAddr> {
-	vec!["1.1.1.1:53".parse().unwrap(), "9.9.9.9:53".parse().unwrap()]
+	vec![
+		SocketAddr::from(([1, 1, 1, 1], 53)),
+		SocketAddr::from(([9, 9, 9, 9], 53)),
+	]
 }
 
 pub(crate) fn default_cache_size() -> usize {
@@ -55,9 +56,4 @@ pub(crate) fn default_block_ipv4() -> Ipv4Addr {
 
 pub(crate) fn default_block_ipv6() -> Ipv6Addr {
 	Ipv6Addr::UNSPECIFIED
-}
-
-#[allow(dead_code)]
-pub(crate) fn default_upstreams_config() -> UpstreamsConfig {
-	UpstreamsConfig::default()
 }

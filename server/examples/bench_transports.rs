@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bulwark_config::BlockingMode;
-use bulwark_engine::cache::DnsCache;
+use bulwark_engine::cache::{CacheSettings, DnsCache};
 use bulwark_engine::clients::ClientMatcher;
-use bulwark_engine::querylog::QueryLog;
-use bulwark_engine::stats::Stats;
+use bulwark_engine::querylog::{QueryLog, QueryLogSettings};
+use bulwark_engine::stats::{Stats, StatsSettings};
 use bulwark_engine::{Engine, EngineState, Ingress};
-use bulwark_filter::{Compiler, FilterEngine};
-use bulwark_upstream::{PoolEntry, PoolSettings, UpstreamPool};
+use bulwark_filter::engine::FilterEngine;
+use bulwark_filter::list::Compiler;
+use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
 use bytes::{Buf, Bytes};
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::A;
@@ -398,7 +399,7 @@ fn report(label: &str, mut ns: Vec<u64>) {
 	}
 	ns.sort_unstable();
 	let n = ns.len();
-	let sum: u128 = ns.iter().map(|&x| x as u128).sum();
+	let sum: u128 = ns.iter().map(|&x| u128::from(x)).sum();
 	let mean = sum as f64 / n as f64;
 	let pct = |q: f64| ns[(((n as f64) * q) as usize).min(n - 1)];
 	println!(
@@ -511,9 +512,16 @@ async fn whole_chain(name: &str, spec: &str, filter: Arc<FilterEngine>, n: usize
 	};
 	let engine = Engine::new(
 		state,
-		Arc::new(DnsCache::new(100_000, 0, 3600, 0)),
-		Arc::new(QueryLog::new(true, false)),
-		Arc::new(Stats::new(true, 24, false)),
+		Arc::new(DnsCache::new(CacheSettings {
+			capacity: 100_000,
+			max_ttl: 3600,
+			..Default::default()
+		})),
+		Arc::new(QueryLog::new(QueryLogSettings::default())),
+		Arc::new(Stats::new(StatsSettings {
+			retention_days: 24,
+			..Default::default()
+		})),
 	);
 	let ingress = |m: Message| Ingress::parse(&m.to_vec().unwrap()).expect("decodable query");
 	for _ in 0..(n / 10).max(1) {
@@ -556,7 +564,7 @@ async fn main() {
 	println!("== Bulwark per-transport benchmark ==");
 	println!("  queries/measurement={n}  concurrency={concurrency}  upstream_delay={delay:?}");
 	let certs = generate_certs();
-	bulwark_upstream::add_trust_root(certs.ca_der.clone());
+	bulwark_upstream::tlsconf::test_roots::add_trust_root(certs.ca_der.clone());
 
 	println!("\n== Loading filter lists ==");
 	let filter = Arc::new(build_filter().await);

@@ -1,7 +1,7 @@
 //! query log types and writer channel.
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
@@ -12,13 +12,26 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum QueryAction {
 	/// resolved via an upstream.
-	Forwarded { upstream: String },
+	Forwarded {
+		/// display name of the answering upstream.
+		upstream: String,
+	},
 	/// served from cache.
 	Cached,
 	/// blocked by a filtering rule.
-	Blocked { rule: String, list_id: u32 },
+	Blocked {
+		/// source line of the matching rule.
+		rule: String,
+		/// filter list the rule came from.
+		list_id: u32,
+	},
 	/// rewritten by a rule (`$dnsrewrite` / hosts IP).
-	Rewritten { rule: String, list_id: u32 },
+	Rewritten {
+		/// source line of the matching rule.
+		rule: String,
+		/// filter list the rule came from.
+		list_id: u32,
+	},
 	/// an error response (e.g. SERVFAIL) was returned.
 	Error,
 }
@@ -117,11 +130,28 @@ pub struct LogPage {
 	pub total: usize,
 }
 
+/// collection settings for a [`QueryLog`].
+#[derive(Debug, Clone, Copy)]
+pub struct QueryLogSettings {
+	/// whether entries are forwarded to the writer.
+	pub enabled: bool,
+	/// omits client IPs from stored entries.
+	pub anonymize: bool,
+}
+
+impl Default for QueryLogSettings {
+	fn default() -> Self {
+		Self {
+			enabled: true,
+			anonymize: false,
+		}
+	}
+}
+
 /// send-side gate for the query-log writer.
 pub struct QueryLog {
-	enabled: std::sync::atomic::AtomicBool,
-	/// omits client IPs from stored entries.
-	anonymize: std::sync::atomic::AtomicBool,
+	enabled: AtomicBool,
+	anonymize: AtomicBool,
 	/// entries dropped because the writer channel was full.
 	dropped: AtomicU64,
 	/// bounded background-writer channel.
@@ -129,10 +159,11 @@ pub struct QueryLog {
 }
 
 impl QueryLog {
-	pub fn new(enabled: bool, anonymize: bool) -> Self {
+	/// creates a log with no sink; entries are discarded until [`set_sink`](Self::set_sink).
+	pub fn new(settings: QueryLogSettings) -> Self {
 		Self {
-			enabled: std::sync::atomic::AtomicBool::new(enabled),
-			anonymize: std::sync::atomic::AtomicBool::new(anonymize),
+			enabled: AtomicBool::new(settings.enabled),
+			anonymize: AtomicBool::new(settings.anonymize),
 			dropped: AtomicU64::new(0),
 			sink: ArcSwapOption::empty(),
 		}
@@ -143,15 +174,14 @@ impl QueryLog {
 		self.sink.store(Some(Arc::new(tx)));
 	}
 
-	pub fn reconfigure(&self, enabled: bool, anonymize: bool) {
-		self.enabled
-			.store(enabled, std::sync::atomic::Ordering::Relaxed);
-		self.anonymize
-			.store(anonymize, std::sync::atomic::Ordering::Relaxed);
+	/// applies new settings at runtime.
+	pub fn reconfigure(&self, settings: QueryLogSettings) {
+		self.enabled.store(settings.enabled, Ordering::Relaxed);
+		self.anonymize.store(settings.anonymize, Ordering::Relaxed);
 	}
 
 	pub fn is_enabled(&self) -> bool {
-		self.enabled.load(std::sync::atomic::Ordering::Relaxed)
+		self.enabled.load(Ordering::Relaxed)
 	}
 
 	/// tries to send an entry without blocking the DNS path.
@@ -179,16 +209,19 @@ mod tests {
 
 	#[test]
 	fn gate_respects_enabled_and_missing_sink() {
-		let log = QueryLog::new(false, false);
+		let log = QueryLog::new(QueryLogSettings {
+			enabled: false,
+			..Default::default()
+		});
 		log.push(QueryLogEntry::empty()); // disabled: dropped, no panic
-		log.reconfigure(true, false);
+		log.reconfigure(QueryLogSettings::default());
 		log.push(QueryLogEntry::empty()); // enabled but no sink: dropped, no panic
 		assert!(log.is_enabled());
 	}
 
 	#[test]
 	fn push_forwards_to_sink_when_enabled() {
-		let log = QueryLog::new(true, false);
+		let log = QueryLog::new(QueryLogSettings::default());
 		let (tx, mut rx) = tokio::sync::mpsc::channel(8);
 		log.set_sink(tx);
 		let mut e = QueryLogEntry::empty();
@@ -197,14 +230,20 @@ mod tests {
 		let got = rx.try_recv().expect("entry forwarded");
 		assert_eq!(got.id, 42);
 
-		log.reconfigure(false, false);
+		log.reconfigure(QueryLogSettings {
+			enabled: false,
+			..Default::default()
+		});
 		log.push(QueryLogEntry::empty());
 		assert!(rx.try_recv().is_err());
 	}
 
 	#[test]
 	fn anonymize_clears_client_ip_on_push() {
-		let log = QueryLog::new(true, true);
+		let log = QueryLog::new(QueryLogSettings {
+			anonymize: true,
+			..Default::default()
+		});
 		let (tx, mut rx) = tokio::sync::mpsc::channel(8);
 		log.set_sink(tx);
 		let mut e = QueryLogEntry::empty();

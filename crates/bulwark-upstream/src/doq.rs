@@ -1,6 +1,6 @@
 //! DNS-over-QUIC (RFC 9250).
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -42,7 +42,8 @@ impl DoqTransport {
 	async fn endpoint(&self) -> Result<&Endpoint> {
 		self.endpoint
 			.get_or_try_init(|| async {
-				let mut endpoint = Endpoint::client("0.0.0.0:0".parse().unwrap()).map_err(quic)?;
+				let bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+				let mut endpoint = Endpoint::client(bind).map_err(quic)?;
 				let crypto = QuicClientConfig::try_from((*doq_config()).clone())
 					.map_err(|e| UpstreamError::Tls(e.to_string()))?;
 				let mut client_config = ClientConfig::new(Arc::new(crypto));
@@ -89,16 +90,14 @@ impl DoqTransport {
 	async fn query_inner(&self, query: &Message) -> Result<Message> {
 		let original_id = query.metadata.id;
 		let mut body = encode(query)?;
-		if body.len() > u16::MAX as usize {
-			return Err(UpstreamError::Proto("message too large".into()));
-		}
+		let len = u16::try_from(body.len())
+			.map_err(|_| UpstreamError::Proto("message too large".into()))?;
 		body[..2].copy_from_slice(&[0, 0]);
 
 		let conn = self.connection().await?;
 		let (mut send, mut recv) = conn.open_bi().await.map_err(quic)?;
 
-		let len = (body.len() as u16).to_be_bytes();
-		send.write_all(&len).await.map_err(quic)?;
+		send.write_all(&len.to_be_bytes()).await.map_err(quic)?;
 		send.write_all(&body).await.map_err(quic)?;
 		send.finish().map_err(quic)?;
 

@@ -38,6 +38,20 @@ const SCHEMA_PROBE: &str = "SELECT id, time_ms, client_ip, question, qtype, acti
     blocked, upstream, rule, list_id, allowlisted, rcode, answers, elapsed_ms \
     FROM queries LIMIT 0";
 
+// #endregion
+
+// #region store
+
+/// window of rows to return from a query.
+#[derive(Debug, Clone, Copy)]
+pub struct PageRange {
+	/// matching rows to skip, newest first.
+	pub offset: usize,
+	/// maximum rows to return.
+	pub limit: usize,
+}
+
+/// disk-backed or in-memory query log.
 pub struct QueryStore {
 	/// serialized write connection.
 	write: tokio::sync::Mutex<Connection>,
@@ -121,8 +135,7 @@ impl QueryStore {
 	pub async fn query(
 		&self,
 		filter: &LogFilter,
-		offset: usize,
-		limit: usize,
+		range: PageRange,
 		clients: &ClientMatcher,
 	) -> turso::Result<LogPage> {
 		let (where_sql, mut params) = self.build_where(filter, clients).await?;
@@ -146,8 +159,8 @@ impl QueryStore {
              rule, list_id, allowlisted, rcode, answers, elapsed_ms \
              FROM queries{where_sql} ORDER BY id DESC LIMIT ?{limit_n} OFFSET ?{offset_n}"
 		);
-		params.push(Value::Integer(limit as i64));
-		params.push(Value::Integer(offset as i64));
+		params.push(Value::Integer(range.limit as i64));
+		params.push(Value::Integer(range.offset as i64));
 		let mut rows = self
 			.read
 			.query(&page_sql, Params::Positional(params))
@@ -257,13 +270,13 @@ fn insert_params(e: &QueryLogEntry) -> Params {
 		Value::Text(e.question.clone()),
 		Value::Text(e.qtype.to_string()),
 		Value::Text(action.into()),
-		Value::Integer(e.is_blocked() as i64),
+		Value::Integer(i64::from(e.is_blocked())),
 		upstream.map(Value::Text).unwrap_or(Value::Null),
 		rule.map(Value::Text).unwrap_or(Value::Null),
 		list_id
-			.map(|v| Value::Integer(v as i64))
+			.map(|v| Value::Integer(i64::from(v)))
 			.unwrap_or(Value::Null),
-		Value::Integer(e.allowlisted as i64),
+		Value::Integer(i64::from(e.allowlisted)),
 		Value::Text(e.rcode.to_string()),
 		Value::Text(serde_json::to_string(&e.answers).unwrap_or_else(|_| "[]".into())),
 		Value::Real(e.elapsed_ms),
@@ -381,7 +394,17 @@ mod tests {
 	}
 
 	async fn page(store: &QueryStore, filter: LogFilter, clients: &ClientMatcher) -> LogPage {
-		store.query(&filter, 0, 100, clients).await.unwrap()
+		store
+			.query(
+				&filter,
+				PageRange {
+					offset: 0,
+					limit: 100,
+				},
+				clients,
+			)
+			.await
+			.unwrap()
 	}
 
 	#[tokio::test]
@@ -393,7 +416,14 @@ mod tests {
 		let clients = ClientMatcher::default();
 
 		let p = store
-			.query(&LogFilter::default(), 0, 2, &clients)
+			.query(
+				&LogFilter::default(),
+				PageRange {
+					offset: 0,
+					limit: 2,
+				},
+				&clients,
+			)
 			.await
 			.unwrap();
 		assert_eq!(p.total, 5, "total counts all matches, not just the page");
@@ -405,7 +435,14 @@ mod tests {
 			"ids descend with recency"
 		);
 		let p2 = store
-			.query(&LogFilter::default(), 2, 2, &clients)
+			.query(
+				&LogFilter::default(),
+				PageRange {
+					offset: 2,
+					limit: 2,
+				},
+				&clients,
+			)
 			.await
 			.unwrap();
 		assert_eq!(p2.entries[0].time_ms, 2);
@@ -425,7 +462,14 @@ mod tests {
 			.unwrap();
 		let clients = ClientMatcher::default();
 		let first_id = s1
-			.query(&LogFilter::default(), 0, 10, &clients)
+			.query(
+				&LogFilter::default(),
+				PageRange {
+					offset: 0,
+					limit: 10,
+				},
+				&clients,
+			)
 			.await
 			.unwrap()
 			.entries[0]
@@ -436,7 +480,14 @@ mod tests {
 			.await
 			.unwrap();
 		let page = s2
-			.query(&LogFilter::default(), 0, 10, &clients)
+			.query(
+				&LogFilter::default(),
+				PageRange {
+					offset: 0,
+					limit: 10,
+				},
+				&clients,
+			)
 			.await
 			.unwrap();
 		assert_eq!(page.total, 2, "both rows survive the reopen");

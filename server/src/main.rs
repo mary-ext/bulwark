@@ -123,8 +123,7 @@ async fn main() -> anyhow::Result<()> {
 
 fn init_tracing() {
 	let filter = EnvFilter::try_from_env("BULWARK_LOG")
-		.or_else(|_| EnvFilter::try_new("info,bulwark=info"))
-		.unwrap();
+		.unwrap_or_else(|_| EnvFilter::new("info,bulwark=info"));
 	tracing_subscriber::registry()
 		.with(filter)
 		.with(tracing_subscriber::fmt::layer())

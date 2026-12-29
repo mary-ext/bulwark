@@ -29,11 +29,14 @@ pub struct Bootstrap {
 }
 
 impl Bootstrap {
-	/// create with the given bootstrap servers (e.g. `1.1.1.1:53`). falls back
-	/// to Cloudflare + Google if the list is empty.
+	/// creates a resolver over the given servers (e.g. `1.1.1.1:53`), falling back to Cloudflare
+	/// and Google if the list is empty.
 	pub fn new(mut servers: Vec<SocketAddr>) -> Self {
 		if servers.is_empty() {
-			servers = vec!["1.1.1.1:53".parse().unwrap(), "8.8.8.8:53".parse().unwrap()];
+			servers = vec![
+				SocketAddr::from(([1, 1, 1, 1], 53)),
+				SocketAddr::from(([8, 8, 8, 8], 53)),
+			];
 		}
 		Self {
 			servers,
@@ -41,7 +44,7 @@ impl Bootstrap {
 		}
 	}
 
-	/// resolve `host` to one or more IP addresses. IP literals are returned
+	/// resolve `host` to one or more IP addresses; literals are returned
 	/// as-is.
 	pub async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>> {
 		if let Ok(ip) = host.parse::<IpAddr>() {

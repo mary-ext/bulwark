@@ -93,23 +93,21 @@ impl DohTransport {
 		Ok(ips)
 	}
 
-	fn build_client(&self, ips: &[IpAddr], force_h3: bool) -> Result<reqwest::Client> {
+	/// client settings shared by every HTTP version.
+	fn client_builder(&self, ips: &[IpAddr]) -> reqwest::ClientBuilder {
 		let host = self.spec.host.to_string();
-		let mut builder = reqwest::Client::builder()
-			.https_only(true)
-			.pool_idle_timeout(UPSTREAM_IDLE_TIMEOUT)
-			.user_agent("bulwark");
-		if force_h3 {
-			builder = builder.http3_prior_knowledge();
-		} else {
-			builder = builder.http2_keep_alive_interval(Duration::from_secs(30));
-		}
 		// preserve all bootstrap addresses for cross-family fallback.
 		let addrs: Vec<SocketAddr> = ips
 			.iter()
 			.map(|ip| SocketAddr::new(*ip, self.spec.port))
 			.collect();
-		builder = builder.resolve_to_addrs(&host, &addrs);
+		let builder = reqwest::Client::builder()
+			.https_only(true)
+			.pool_idle_timeout(UPSTREAM_IDLE_TIMEOUT)
+			.user_agent("bulwark")
+			.resolve_to_addrs(&host, &addrs);
+		#[cfg(feature = "test-trust-roots")]
+		let mut builder = builder;
 		#[cfg(feature = "test-trust-roots")]
 		for der in crate::tlsconf::test_roots::extra_roots() {
 			if let Ok(cert) = reqwest::Certificate::from_der(&der) {
@@ -117,8 +115,6 @@ impl DohTransport {
 			}
 		}
 		builder
-			.build()
-			.map_err(|e| UpstreamError::Http(e.to_string()))
 	}
 
 	async fn h12(&self) -> Result<reqwest::Client> {
@@ -128,7 +124,11 @@ impl DohTransport {
 			}
 		}
 		let ips = self.ips().await?;
-		let client = self.build_client(&ips, false)?;
+		let client = self
+			.client_builder(&ips)
+			.http2_keep_alive_interval(Duration::from_secs(30))
+			.build()
+			.map_err(http)?;
 		*self.client_h12.lock() = Some((Instant::now(), client.clone()));
 		Ok(client)
 	}
@@ -140,7 +140,11 @@ impl DohTransport {
 			}
 		}
 		let ips = self.ips().await?;
-		let client = self.build_client(&ips, true)?;
+		let client = self
+			.client_builder(&ips)
+			.http3_prior_knowledge()
+			.build()
+			.map_err(http)?;
 		*self.client_h3.lock() = Some((Instant::now(), client.clone()));
 		Ok(client)
 	}
@@ -166,23 +170,17 @@ impl DohTransport {
 	}
 
 	async fn query_inner(&self, query: &Message) -> Result<Message> {
-		let original_id = query.metadata.id;
 		let mut body = encode(query)?;
 		body[..2].copy_from_slice(&[0, 0]);
 
 		if matches!(self.h3, H3Mode::Forced) {
 			let client = self.h3().await?;
-			return self
-				.exchange(&client, &body, query, original_id, false, true)
-				.await;
+			return self.exchange_h3(&client, &body, query).await;
 		}
 
 		if self.h3_fresh() {
 			let client = self.h3().await?;
-			match self
-				.exchange(&client, &body, query, original_id, false, true)
-				.await
-			{
+			match self.exchange_h3(&client, &body, query).await {
 				Ok(msg) => return Ok(msg),
 				Err(e) => {
 					self.learn_alt_svc(AltSvcH3::Clear);
@@ -192,74 +190,85 @@ impl DohTransport {
 		}
 
 		let client = self.h12().await?;
-		self.exchange(&client, &body, query, original_id, true, false)
-			.await
+		self.exchange_h12(&client, &body, query).await
 	}
 
-	/// sends one DoH request and optionally learns Alt-Svc.
-	async fn exchange(
+	/// exchanges one query over HTTP/3.
+	async fn exchange_h3(
 		&self,
 		client: &reqwest::Client,
 		body: &[u8],
-		expect: &Message,
-		original_id: u16,
-		learn_alt_svc: bool,
-		http3: bool,
+		query: &Message,
 	) -> Result<Message> {
-		let mut req = client
+		let request = self.request(client, body).version(reqwest::Version::HTTP_3);
+		let resp = send(request).await?;
+		read_response(resp, query).await
+	}
+
+	/// exchanges one query over HTTP/1.1 or HTTP/2, learning any advertised HTTP/3 alternative.
+	async fn exchange_h12(
+		&self,
+		client: &reqwest::Client,
+		body: &[u8],
+		query: &Message,
+	) -> Result<Message> {
+		let resp = send(self.request(client, body)).await?;
+		if let Some(value) = resp
+			.headers()
+			.get(reqwest::header::ALT_SVC)
+			.and_then(|v| v.to_str().ok())
+		{
+			self.learn_alt_svc(parse_alt_svc_h3(value));
+		}
+		read_response(resp, query).await
+	}
+
+	fn request(&self, client: &reqwest::Client, body: &[u8]) -> reqwest::RequestBuilder {
+		client
 			.post(&self.url)
 			.header(reqwest::header::CONTENT_TYPE, DNS_MESSAGE)
 			.header(reqwest::header::ACCEPT, DNS_MESSAGE)
-			.body(body.to_vec());
-		if http3 {
-			req = req.version(reqwest::Version::HTTP_3);
-		}
-		let mut resp = req
-			.send()
-			.await
-			.map_err(|e| UpstreamError::Http(e.to_string()))?;
-
-		if !resp.status().is_success() {
-			return Err(UpstreamError::Http(format!("status {}", resp.status())));
-		}
-
-		if learn_alt_svc {
-			if let Some(value) = resp
-				.headers()
-				.get(reqwest::header::ALT_SVC)
-				.and_then(|v| v.to_str().ok())
-			{
-				self.learn_alt_svc(parse_alt_svc_h3(value));
-			}
-		}
-
-		// enforce the cap for declared and chunked bodies.
-		if resp
-			.content_length()
-			.is_some_and(|n| n as usize > MAX_DOH_BODY)
-		{
-			return Err(UpstreamError::Http("DoH response too large".into()));
-		}
-		let mut body = Vec::new();
-		while let Some(chunk) = resp
-			.chunk()
-			.await
-			.map_err(|e| UpstreamError::Http(e.to_string()))?
-		{
-			if body.len() + chunk.len() > MAX_DOH_BODY {
-				return Err(UpstreamError::Http("DoH response exceeded size cap".into()));
-			}
-			body.extend_from_slice(&chunk);
-		}
-		let mut msg = decode(&body)?;
-		msg.metadata.id = original_id;
-		if !matches_query(expect, &msg) {
-			return Err(UpstreamError::Http(
-				"DoH response does not match query".into(),
-			));
-		}
-		Ok(msg)
+			.body(body.to_vec())
 	}
+}
+
+fn http(e: reqwest::Error) -> UpstreamError {
+	UpstreamError::Http(e.to_string())
+}
+
+/// sends a request and rejects non-success statuses.
+async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+	let resp = request.send().await.map_err(http)?;
+	if !resp.status().is_success() {
+		return Err(UpstreamError::Http(format!("status {}", resp.status())));
+	}
+	Ok(resp)
+}
+
+/// reads a size-capped DoH body and restores the query's transaction id.
+async fn read_response(mut resp: reqwest::Response, query: &Message) -> Result<Message> {
+	// enforce the cap for declared and chunked bodies.
+	if resp
+		.content_length()
+		.is_some_and(|n| n > MAX_DOH_BODY as u64)
+	{
+		return Err(UpstreamError::Http("DoH response too large".into()));
+	}
+	let mut body = Vec::new();
+	while let Some(chunk) = resp.chunk().await.map_err(http)? {
+		if body.len() + chunk.len() > MAX_DOH_BODY {
+			return Err(UpstreamError::Http("DoH response exceeded size cap".into()));
+		}
+		body.extend_from_slice(&chunk);
+	}
+	let mut msg = decode(&body)?;
+	msg.metadata.id = query.metadata.id;
+	if !matches_query(query, &msg) {
+		return Err(UpstreamError::Http(
+			"DoH response does not match query".into(),
+		));
+	}
+	Ok(msg)
 }
 
 /// parses an HTTP/3 alternative from an Alt-Svc header.

@@ -1,9 +1,10 @@
 //! DNS filtering for hosts files and AdGuard rules.
 //!
-//! # overview
+//! # example
 //!
 //! ```
-//! use bulwark_filter::{compile_one, ClientInfo, Verdict};
+//! use bulwark_filter::list::compile_one;
+//! use bulwark_filter::rule::ClientInfo;
 //!
 //! let engine = compile_one("||ads.example.com^\n@@||good.ads.example.com^");
 //! let client = ClientInfo::default();
@@ -20,14 +21,6 @@ pub mod list;
 pub mod parser;
 pub mod rule;
 pub mod token;
-
-pub use engine::{FilterEngine, MatchInfo, Verdict};
-pub use list::{compile_one, Compiler, ListStats};
-pub use parser::{parse_line, ParseError, Parsed};
-pub use rule::{
-	Action, BuildRule, ClientInfo, ClientMatch, DnsTypeFilter, Pattern, RewriteData, RewriteRcode,
-	Rule,
-};
 
 #[cfg(test)]
 mod tests;

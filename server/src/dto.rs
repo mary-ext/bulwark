@@ -150,20 +150,28 @@ pub struct LogEntryView {
 	/// filter list id responsible (blocked/rewritten queries only).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub list_id: Option<u32>,
+	/// matching filter-list name.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub list_name: Option<String>,
 	/// true if an `@@` exception allowed an otherwise-blocked query.
 	pub allowlisted: bool,
 	pub rcode: String,
 	/// short summary of answer records (e.g. `["A 1.2.3.4"]`).
 	pub answers: Vec<String>,
 	pub elapsed_ms: f64,
-	/// matching filter-list name.
-	#[serde(skip_serializing_if = "Option::is_none")]
-	pub list_name: Option<String>,
+}
+
+/// current display names for the ids stored in a query-log entry.
+pub struct LogEntryNames {
+	/// name of the client, if configured.
+	pub client: Option<String>,
+	/// name of the matching filter list, if it still exists.
+	pub list: Option<String>,
 }
 
 impl LogEntryView {
-	/// builds a row using the client's current display name.
-	pub fn new(e: QueryLogEntry, list_name: Option<String>, client_name: Option<String>) -> Self {
+	/// builds a row from a stored entry and its current display names.
+	pub fn new(e: QueryLogEntry, names: LogEntryNames) -> Self {
 		let (action, upstream, rule, list_id) = match e.action {
 			QueryAction::Forwarded { upstream } => ("forwarded", Some(upstream), None, None),
 			QueryAction::Cached => ("cached", None, None, None),
@@ -177,18 +185,18 @@ impl LogEntryView {
 			id: e.id,
 			time_ms: e.time_ms,
 			client_ip: e.client_ip,
-			client_name,
+			client_name: names.client,
 			question: e.question,
 			qtype: e.qtype.into_owned(),
 			action: action.to_string(),
 			upstream,
 			rule,
 			list_id,
+			list_name: names.list,
 			allowlisted: e.allowlisted,
 			rcode: e.rcode.into_owned(),
 			answers: e.answers.to_vec(),
 			elapsed_ms: e.elapsed_ms,
-			list_name,
 		}
 	}
 }
@@ -227,9 +235,12 @@ impl From<TransportKind> for TransportKindDto {
 /// per-upstream statistics for the UI.
 #[derive(Serialize, ToSchema)]
 pub struct UpstreamStatDto {
+	/// protocol used to reach the upstream.
+	pub kind: TransportKindDto,
+	/// upstream spec as configured.
 	pub spec: String,
 	pub name: String,
-	pub kind: TransportKindDto,
+	/// whether the upstream is considered healthy.
 	pub up: bool,
 	pub avg_rtt_ms: Option<f64>,
 	pub total_queries: u64,
@@ -240,9 +251,9 @@ pub struct UpstreamStatDto {
 impl From<UpstreamStat> for UpstreamStatDto {
 	fn from(s: UpstreamStat) -> Self {
 		Self {
+			kind: s.kind.into(),
 			spec: s.spec,
 			name: s.name,
-			kind: s.kind.into(),
 			up: s.up,
 			avg_rtt_ms: s.avg_rtt_ms,
 			total_queries: s.total_queries,

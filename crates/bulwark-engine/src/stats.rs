@@ -193,6 +193,41 @@ fn thread_slot() -> usize {
 	SLOT.with(|s| s.get())
 }
 
+// #endregion
+
+// #region settings
+
+/// collection settings for [`Stats`].
+#[derive(Debug, Clone, Copy)]
+pub struct StatsSettings {
+	/// whether queries are counted.
+	pub enabled: bool,
+	/// omits per-client counters.
+	pub anonymize: bool,
+	/// days of hourly history to keep; treated as at least one.
+	pub retention_days: u32,
+}
+
+impl StatsSettings {
+	fn max_buckets(&self) -> usize {
+		(self.retention_days.max(1) * 24) as usize
+	}
+}
+
+impl Default for StatsSettings {
+	fn default() -> Self {
+		Self {
+			enabled: true,
+			anonymize: false,
+			retention_days: 30,
+		}
+	}
+}
+
+// #endregion
+
+// #region stats
+
 /// aggregated statistics, split into per-CPU shards to avoid lock contention.
 pub struct Stats {
 	shards: Vec<Mutex<StatsInner>>,
@@ -207,16 +242,17 @@ pub struct Stats {
 }
 
 impl Stats {
-	pub fn new(enabled: bool, retention_days: u32, anonymize: bool) -> Self {
+	/// creates empty statistics.
+	pub fn new(settings: StatsSettings) -> Self {
 		let n = shard_count();
 		let shards = (0..n).map(|_| Mutex::new(StatsInner::default())).collect();
 		Self {
 			shards,
 			mask: n - 1,
 			key_cap: (TOPK_KEYS / n).max(256),
-			enabled: AtomicBool::new(enabled),
-			anonymize: AtomicBool::new(anonymize),
-			max_buckets: AtomicUsize::new(((retention_days.max(1)) * 24) as usize),
+			enabled: AtomicBool::new(settings.enabled),
+			anonymize: AtomicBool::new(settings.anonymize),
+			max_buckets: AtomicUsize::new(settings.max_buckets()),
 		}
 	}
 
@@ -225,10 +261,11 @@ impl Stats {
 		&self.shards[thread_slot() & self.mask]
 	}
 
-	pub fn reconfigure(&self, enabled: bool, retention_days: u32, anonymize: bool) {
-		self.enabled.store(enabled, Ordering::Relaxed);
-		self.anonymize.store(anonymize, Ordering::Relaxed);
-		let max = ((retention_days.max(1)) * 24) as usize;
+	/// applies new settings at runtime, dropping history beyond the retention window.
+	pub fn reconfigure(&self, settings: StatsSettings) {
+		self.enabled.store(settings.enabled, Ordering::Relaxed);
+		self.anonymize.store(settings.anonymize, Ordering::Relaxed);
+		let max = settings.max_buckets();
 		self.max_buckets.store(max, Ordering::Relaxed);
 		for shard in &self.shards {
 			let mut inner = shard.lock();
@@ -324,8 +361,8 @@ impl Stats {
 				s.series.push(Bucket {
 					hour,
 					total: 1,
-					blocked: blocked as u64,
-					cached: matches!(entry.action, QueryAction::Cached) as u64,
+					blocked: u64::from(blocked),
+					cached: u64::from(matches!(entry.action, QueryAction::Cached)),
 				});
 				while s.series.len() > max {
 					s.series.remove(0);
@@ -604,7 +641,7 @@ mod tests {
 
 	#[test]
 	fn counts_and_top_n() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		s.record(&entry("ads.com.", blocked(), 0.5), None);
 		s.record(&entry("ads.com.", blocked(), 0.5), None);
 		s.record(&entry("good.com.", forwarded("1.1.1.1"), 12.0), Some(12.0));
@@ -635,7 +672,7 @@ mod tests {
 	fn top_clients_resolve_names_retroactively() {
 		use bulwark_config::ClientConfig;
 
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		s.record(&entry_ip("10.0.0.1", forwarded("u")), None);
 		s.record(&entry_ip("10.0.0.2", forwarded("u")), None);
 		s.record(&entry_ip("10.0.0.2", forwarded("u")), None);
@@ -662,7 +699,10 @@ mod tests {
 
 	#[test]
 	fn anonymize_skips_client_counts() {
-		let s = Stats::new(true, 30, true);
+		let s = Stats::new(StatsSettings {
+			anonymize: true,
+			..Default::default()
+		});
 		s.record(&entry_ip("10.0.0.1", forwarded("u")), None);
 		s.record(&entry_ip("10.0.0.2", forwarded("u")), None);
 		let snap = s.snapshot(10, &ClientMatcher::default());
@@ -675,17 +715,17 @@ mod tests {
 
 	#[test]
 	fn export_import_roundtrip() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		s.record(&entry("x.com.", forwarded("8.8.8.8"), 3.0), Some(3.0));
 		let dump = s.export(CacheCounters::default());
-		let s2 = Stats::new(true, 30, false);
+		let s2 = Stats::new(StatsSettings::default());
 		s2.import(&dump);
 		assert_eq!(s2.snapshot(10, &ClientMatcher::default()).total, 1);
 	}
 
 	#[test]
 	fn cache_counters_survive_export_import() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		let counters = CacheCounters {
 			hits: 900,
 			misses: 100,
@@ -695,7 +735,7 @@ mod tests {
 		};
 		let dump = s.export(counters);
 
-		let s2 = Stats::new(true, 30, false);
+		let s2 = Stats::new(StatsSettings::default());
 		let restored = s2.import(&dump);
 		assert_eq!(restored.hits, 900);
 		assert_eq!(restored.misses, 100);
@@ -706,7 +746,7 @@ mod tests {
 
 	#[test]
 	fn import_of_legacy_blob_without_cache_counters_is_zero() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		let legacy = r#"{"total":5,"blocked":1,"cached":2,"rewritten":0,"errors":0,
             "blocked_domains":{},"clients":{},"upstreams":{},
             "upstream_rtt_sum":{},"upstream_rtt_count":{}}"#;
@@ -718,7 +758,7 @@ mod tests {
 
 	#[test]
 	fn per_upstream_percentiles() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		for _ in 0..95 {
 			s.record(&entry("a.com.", forwarded("up"), 5.0), Some(5.0));
 		}
@@ -737,7 +777,7 @@ mod tests {
 
 	#[test]
 	fn per_upstream_latency_ignores_failover_wall_clock() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		for _ in 0..100 {
 			s.record(&entry("a.com.", forwarded("fast"), 1010.0), Some(5.0));
 		}
@@ -765,7 +805,7 @@ mod tests {
 
 	#[test]
 	fn errored_queries_excluded_from_processing_latency() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		for _ in 0..100 {
 			s.record(&entry("ok.com.", forwarded("1.1.1.1"), 3.0), Some(3.0));
 		}
@@ -783,7 +823,10 @@ mod tests {
 
 	#[test]
 	fn time_series_buckets_by_hour() {
-		let s = Stats::new(true, 1, false);
+		let s = Stats::new(StatsSettings {
+			retention_days: 1,
+			..Default::default()
+		});
 		s.record(&entry("x.com.", forwarded("1.1.1.1"), 1.0), Some(1.0));
 		s.record(&entry("y.com.", blocked(), 1.0), None);
 		let snap = s.snapshot(10, &ClientMatcher::default());
@@ -794,7 +837,7 @@ mod tests {
 
 	#[test]
 	fn heavy_hitters_bound_memory_under_high_cardinality() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		for i in 0..200_000u32 {
 			let name = format!("h{i}.example.");
 			s.record(&entry(&name, forwarded("u"), 1.0), Some(1.0));
@@ -812,7 +855,7 @@ mod tests {
 
 	#[test]
 	fn late_heavy_hitter_still_ranks() {
-		let s = Stats::new(true, 30, false);
+		let s = Stats::new(StatsSettings::default());
 		for i in 0..(TOPK_KEYS * 4) {
 			let name = format!("noise{i}.example.");
 			s.record(&entry(&name, forwarded("u"), 1.0), Some(1.0));
@@ -864,7 +907,7 @@ mod tests {
 
 	#[test]
 	fn aggregates_across_shards() {
-		let s = std::sync::Arc::new(Stats::new(true, 30, false));
+		let s = std::sync::Arc::new(Stats::new(StatsSettings::default()));
 		let mut handles = Vec::new();
 		for _ in 0..16 {
 			let s = s.clone();

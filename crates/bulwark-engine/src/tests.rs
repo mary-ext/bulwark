@@ -8,17 +8,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bulwark_config::{BlockingMode, ClientConfig};
-use bulwark_filter::compile_one;
-use bulwark_upstream::{PoolEntry, PoolSettings, UpstreamPool};
+use bulwark_filter::list::compile_one;
+use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use tokio::net::UdpSocket;
 
-use crate::cache::DnsCache;
+use crate::cache::{CacheSettings, DnsCache};
 use crate::clients::ClientMatcher;
-use crate::querylog::{QueryAction, QueryLog};
-use crate::stats::Stats;
+use crate::querylog::{QueryAction, QueryLog, QueryLogSettings};
+use crate::stats::{Stats, StatsSettings};
 use crate::{Engine, EngineState, Ingress};
 
 async fn mock_upstream(answer_ip: Ipv4Addr) -> (SocketAddr, Arc<AtomicU64>) {
@@ -174,9 +174,15 @@ async fn make_engine(rules: &str, upstream: SocketAddr) -> Arc<Engine> {
 	};
 	Engine::new(
 		state,
-		Arc::new(DnsCache::new(100, 0, 0, 0)),
-		Arc::new(QueryLog::new(true, false)),
-		Arc::new(Stats::new(true, 1, false)),
+		Arc::new(DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		})),
+		Arc::new(QueryLog::new(QueryLogSettings::default())),
+		Arc::new(Stats::new(StatsSettings {
+			retention_days: 1,
+			..Default::default()
+		})),
 	)
 }
 

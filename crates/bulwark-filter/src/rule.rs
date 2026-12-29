@@ -140,7 +140,12 @@ pub enum RewriteData {
 	/// force a TXT answer.
 	Txt(String),
 	/// force an MX answer (`preference exchange`).
-	Mx { preference: u16, exchange: String },
+	Mx {
+		/// lower values are preferred.
+		preference: u16,
+		/// mail server hostname.
+		exchange: String,
+	},
 	/// force a PTR answer (a hostname).
 	Ptr(String),
 	/// force a specific response code (NXDOMAIN / REFUSED / NOERROR / SERVFAIL).
@@ -185,14 +190,14 @@ impl RuleMods {
 pub struct Rule {
 	/// stable id (index into the engine's rule vector).
 	pub id: u32,
+	/// which loaded list this rule came from.
+	pub list_id: u32,
 	/// the original source line, kept for display & logging.
 	pub raw: String,
 	pub action: Action,
 	pub pattern: Pattern,
 	/// optional DNS modifiers; `None` for the common plain-block rule.
 	pub mods: Option<Box<RuleMods>>,
-	/// which loaded list this rule came from.
-	pub list_id: u32,
 }
 
 /// rule plus build-only metadata.

@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 
 use bulwark_config::BlockingMode;
-use bulwark_filter::{RewriteData, RewriteRcode};
+use bulwark_filter::rule::{RewriteData, RewriteRcode};
 use hickory_proto::op::{Message, MessageType, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, PTR, SOA, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
@@ -44,23 +44,14 @@ fn qname(query: &Message) -> Name {
 		.unwrap_or_else(Name::root)
 }
 
-fn push_ip(msg: &mut Message, name: Name, ttl: u32, v4: Ipv4Addr, v6: Ipv6Addr) {
-	match qtype_of(&name, msg) {
-		RecordType::A => msg
-			.answers
-			.push(Record::from_rdata(name, ttl, RData::A(A(v4)))),
-		RecordType::AAAA => msg
-			.answers
-			.push(Record::from_rdata(name, ttl, RData::AAAA(AAAA(v6)))),
-		_ => {}
-	}
-}
-
-fn qtype_of(_name: &Name, msg: &Message) -> RecordType {
-	msg.queries
-		.first()
-		.map(|q| q.query_type())
-		.unwrap_or(RecordType::A)
+/// returns the address record answering the question, if it asks for an address.
+fn address_record(query: &Message, ttl: u32, v4: Ipv4Addr, v6: Ipv6Addr) -> Option<Record> {
+	let rdata = match qtype(query) {
+		RecordType::A => RData::A(A(v4)),
+		RecordType::AAAA => RData::AAAA(AAAA(v6)),
+		_ => return None,
+	};
+	Some(Record::from_rdata(qname(query), ttl, rdata))
 }
 
 /// builds an SOA for negative caching (RFC 2308).
@@ -73,7 +64,7 @@ fn negative_soa(name: Name, ttl: u32) -> Record {
 		Name::from_str("hostmaster.bulwark.invalid.").unwrap_or_else(|_| Name::root())
 	});
 	// SOA timers are signed in hickory.
-	let secs = ttl.min(i32::MAX as u32) as i32;
+	let secs = i32::try_from(ttl).unwrap_or(i32::MAX);
 	let soa = SOA::new(
 		MNAME.clone(),
 		RNAME.clone(),
@@ -95,22 +86,24 @@ pub fn block_response(
 	ttl: u32,
 ) -> Message {
 	let mut m = base(query);
-	let name = qname(query);
 	match mode {
 		BlockingMode::NxDomain => {
 			m.metadata.response_code = ResponseCode::NXDomain;
-			m.authorities.push(negative_soa(name, ttl));
+			m.authorities.push(negative_soa(qname(query), ttl));
 		}
 		BlockingMode::Refused => m.metadata.response_code = ResponseCode::Refused,
-		BlockingMode::NoData => m.authorities.push(negative_soa(name, ttl)), // NOERROR, empty + SOA
-		BlockingMode::NullIp => push_ip(
-			&mut m,
-			name,
+		// NOERROR, empty + SOA
+		BlockingMode::NoData => m.authorities.push(negative_soa(qname(query), ttl)),
+		BlockingMode::NullIp => m.answers.extend(address_record(
+			query,
 			ttl,
 			Ipv4Addr::UNSPECIFIED,
 			Ipv6Addr::UNSPECIFIED,
-		),
-		BlockingMode::CustomIp => push_ip(&mut m, name, ttl, custom_v4, custom_v6),
+		)),
+		BlockingMode::CustomIp => {
+			m.answers
+				.extend(address_record(query, ttl, custom_v4, custom_v6));
+		}
 	}
 	m
 }

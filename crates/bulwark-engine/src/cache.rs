@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bulwark_filter::MatchInfo;
-use bulwark_upstream::QueryKey;
+use bulwark_filter::engine::MatchInfo;
+use bulwark_upstream::transport::QueryKey;
 use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
 use lru::LruCache;
 use parking_lot::Mutex;
@@ -39,7 +39,7 @@ enum Stored {
 /// response-filter verdict keyed to a filter generation.
 #[derive(Clone)]
 pub struct ResponseVerdict {
-	/// filter [`content_hash`](bulwark_filter::FilterEngine::content_hash).
+	/// filter [`content_hash`](bulwark_filter::engine::FilterEngine::content_hash).
 	pub generation: u64,
 	pub outcome: Outcome,
 }
@@ -79,7 +79,7 @@ struct Entry {
 
 impl Entry {
 	fn age_secs(&self) -> u32 {
-		self.stored_at.elapsed().as_secs().min(u32::MAX as u64) as u32
+		u32::try_from(self.stored_at.elapsed().as_secs()).unwrap_or(u32::MAX)
 	}
 }
 
@@ -139,16 +139,45 @@ fn summarize(rec: &hickory_proto::rr::Record) -> String {
 	format!("{} {}", rec.record_type(), rec.data)
 }
 
+// #endregion
+
+// #region settings
+
+/// tuning for a [`DnsCache`].
+#[derive(Debug, Clone, Copy)]
+pub struct CacheSettings {
+	/// whether the cache stores and serves anything.
+	pub enabled: bool,
+	/// maximum entries across all shards; treated as at least one.
+	pub capacity: usize,
+	/// lower TTL clamp in seconds.
+	pub min_ttl: u32,
+	/// upper TTL clamp in seconds; 0 means "no upper clamp".
+	pub max_ttl: u32,
+	/// serve-stale window in seconds; 0 disables it.
+	pub stale_max_age: u32,
+}
+
+impl Default for CacheSettings {
+	fn default() -> Self {
+		Self {
+			enabled: true,
+			capacity: 10_000,
+			min_ttl: 0,
+			max_ttl: 0,
+			stale_max_age: 0,
+		}
+	}
+}
+
 /// live, atomically-updatable cache tuning.
-pub struct CacheConfig {
-	pub enabled: AtomicBool,
-	pub min_ttl: AtomicU32,
-	/// 0 means "no upper clamp".
-	pub max_ttl: AtomicU32,
-	/// serve-stale window; 0 disables it.
-	pub stale_max_age: AtomicU32,
+struct LiveSettings {
+	enabled: AtomicBool,
+	min_ttl: AtomicU32,
+	max_ttl: AtomicU32,
+	stale_max_age: AtomicU32,
 	/// stores answer summaries for query logging.
-	pub store_summaries: AtomicBool,
+	store_summaries: AtomicBool,
 }
 
 /// selects a power-of-two shard count near the CPU count.
@@ -167,7 +196,7 @@ pub struct DnsCache {
 	mask: usize,
 	/// hasher used only for shard selection.
 	hash_builder: ahash::RandomState,
-	cfg: CacheConfig,
+	cfg: LiveSettings,
 	/// total capacity across all shards (the configured value).
 	capacity: AtomicUsize,
 	hits: AtomicU64,
@@ -192,12 +221,13 @@ pub struct CacheCounters {
 
 /// per-shard capacity for a given total, never zero.
 fn shard_cap(total: usize, shards: usize) -> std::num::NonZeroUsize {
-	std::num::NonZeroUsize::new((total / shards).max(1)).unwrap()
+	std::num::NonZeroUsize::new(total / shards).unwrap_or(std::num::NonZeroUsize::MIN)
 }
 
 impl DnsCache {
-	pub fn new(capacity: usize, min_ttl: u32, max_ttl: u32, stale_max_age: u32) -> Self {
-		let cap = capacity.max(1);
+	/// creates an empty cache.
+	pub fn new(settings: CacheSettings) -> Self {
+		let cap = settings.capacity.max(1);
 		let n = shard_count();
 		let per_shard = shard_cap(cap, n);
 		let shards = (0..n)
@@ -208,11 +238,11 @@ impl DnsCache {
 			shards,
 			mask: n - 1,
 			hash_builder: ahash::RandomState::new(),
-			cfg: CacheConfig {
-				enabled: AtomicBool::new(true),
-				min_ttl: AtomicU32::new(min_ttl),
-				max_ttl: AtomicU32::new(max_ttl),
-				stale_max_age: AtomicU32::new(stale_max_age),
+			cfg: LiveSettings {
+				enabled: AtomicBool::new(settings.enabled),
+				min_ttl: AtomicU32::new(settings.min_ttl),
+				max_ttl: AtomicU32::new(settings.max_ttl),
+				stale_max_age: AtomicU32::new(settings.stale_max_age),
 				store_summaries: AtomicBool::new(true),
 			},
 			capacity: AtomicUsize::new(cap),
@@ -230,29 +260,23 @@ impl DnsCache {
 		&self.shards[h & self.mask]
 	}
 
-	/// apply new tuning at runtime (config hot-reload). resizes if needed.
-	pub fn reconfigure(
-		&self,
-		enabled: bool,
-		capacity: usize,
-		min_ttl: u32,
-		max_ttl: u32,
-		stale_max_age: u32,
-	) {
-		self.cfg.enabled.store(enabled, Ordering::Relaxed);
-		self.cfg.min_ttl.store(min_ttl, Ordering::Relaxed);
-		self.cfg.max_ttl.store(max_ttl, Ordering::Relaxed);
+	/// applies new tuning at runtime, evicting entries if the capacity shrinks and clearing the
+	/// cache if it is disabled.
+	pub fn reconfigure(&self, settings: CacheSettings) {
+		self.cfg.enabled.store(settings.enabled, Ordering::Relaxed);
+		self.cfg.min_ttl.store(settings.min_ttl, Ordering::Relaxed);
+		self.cfg.max_ttl.store(settings.max_ttl, Ordering::Relaxed);
 		self.cfg
 			.stale_max_age
-			.store(stale_max_age, Ordering::Relaxed);
-		let cap = capacity.max(1);
+			.store(settings.stale_max_age, Ordering::Relaxed);
+		let cap = settings.capacity.max(1);
 		if cap != self.capacity.swap(cap, Ordering::Relaxed) {
 			let per_shard = shard_cap(cap, self.shards.len());
 			for shard in self.shards.iter() {
 				shard.lock().resize(per_shard);
 			}
 		}
-		if !enabled {
+		if !settings.enabled {
 			self.clear();
 		}
 	}
@@ -406,30 +430,16 @@ impl DnsCache {
 
 	/// inserts a raw response without a cached filter verdict.
 	pub fn insert(&self, key: QueryKey, message: &Message) {
-		self.insert_inner(key, message, None);
+		self.insert_returning(key, message, None);
 	}
 
 	/// inserts a raw response and client-independent filter verdict.
-	pub fn insert_with_verdict(
-		&self,
-		key: QueryKey,
-		message: &Message,
-		verdict: Option<ResponseVerdict>,
-	) {
-		self.insert_inner(key, message, verdict);
+	pub fn insert_with_verdict(&self, key: QueryKey, message: &Message, verdict: ResponseVerdict) {
+		self.insert_returning(key, message, Some(verdict));
 	}
 
 	/// inserts a response and returns its encoded wire form when available.
 	pub fn insert_returning(
-		&self,
-		key: QueryKey,
-		message: &Message,
-		verdict: Option<ResponseVerdict>,
-	) -> Option<InsertedWire> {
-		self.insert_inner(key, message, verdict)
-	}
-
-	fn insert_inner(
 		&self,
 		key: QueryKey,
 		message: &Message,
@@ -541,15 +551,17 @@ impl DnsCache {
 				if age >= entry.ttl.saturating_add(stale_max_age) {
 					continue;
 				}
-				write_record(
+				append_record(
 					&mut out,
-					key,
-					age,
-					entry.ttl,
-					*rcode,
-					answers,
-					bytes,
-					ttl_offsets,
+					&SnapshotRecord {
+						key,
+						rcode: *rcode,
+						age,
+						ttl: entry.ttl,
+						answers,
+						bytes,
+						ttl_offsets,
+					},
 				);
 				count += 1;
 			}
@@ -569,15 +581,15 @@ impl DnsCache {
 		};
 		let now = unix_secs();
 		let elapsed = now.saturating_sub(snap_unix);
-		let stale_max_age = self.cfg.stale_max_age.load(Ordering::Relaxed) as u64;
+		let stale_max_age = u64::from(self.cfg.stale_max_age.load(Ordering::Relaxed));
 
 		let mut restored = 0;
 		for _ in 0..count {
 			let Some(parsed) = read_record(&mut r) else {
 				break; // truncated/corrupt tail — keep what we got.
 			};
-			let total_age = parsed.age as u64 + elapsed;
-			if total_age >= parsed.ttl as u64 + stale_max_age {
+			let total_age = u64::from(parsed.age) + elapsed;
+			if total_age >= u64::from(parsed.ttl) + stale_max_age {
 				continue;
 			}
 			let Some(stored_at) = Instant::now().checked_sub(Duration::from_secs(total_age)) else {
@@ -604,37 +616,39 @@ fn unix_secs() -> u64 {
 		.unwrap_or(0)
 }
 
-/// appends a wire entry using little-endian length prefixes.
-#[allow(clippy::too_many_arguments)]
-fn write_record(
-	out: &mut Vec<u8>,
-	key: &QueryKey,
+/// wire entry borrowed for snapshot encoding.
+struct SnapshotRecord<'a> {
+	key: &'a QueryKey,
+	rcode: ResponseCode,
 	age: u32,
 	ttl: u32,
-	rcode: ResponseCode,
-	answers: &[String],
-	bytes: &[u8],
-	offsets: &[u32],
-) {
+	answers: &'a [String],
+	bytes: &'a [u8],
+	ttl_offsets: &'a [u32],
+}
+
+/// appends a wire entry to `out` using little-endian length prefixes.
+fn append_record(out: &mut Vec<u8>, record: &SnapshotRecord<'_>) {
+	let key = record.key;
 	let name = key.name.as_bytes();
 	out.extend_from_slice(&(name.len() as u16).to_le_bytes());
 	out.extend_from_slice(name);
 	out.extend_from_slice(&u16::from(key.rtype).to_le_bytes());
 	out.extend_from_slice(&u16::from(key.class).to_le_bytes());
-	out.push((key.dnssec_ok as u8) | ((key.checking_disabled as u8) << 1));
-	out.extend_from_slice(&age.to_le_bytes());
-	out.extend_from_slice(&ttl.to_le_bytes());
-	out.extend_from_slice(&u16::from(rcode).to_le_bytes());
-	out.extend_from_slice(&(answers.len() as u16).to_le_bytes());
-	for a in answers {
+	out.push(u8::from(key.dnssec_ok) | (u8::from(key.checking_disabled) << 1));
+	out.extend_from_slice(&record.age.to_le_bytes());
+	out.extend_from_slice(&record.ttl.to_le_bytes());
+	out.extend_from_slice(&u16::from(record.rcode).to_le_bytes());
+	out.extend_from_slice(&(record.answers.len() as u16).to_le_bytes());
+	for a in record.answers {
 		let ab = a.as_bytes();
 		out.extend_from_slice(&(ab.len() as u16).to_le_bytes());
 		out.extend_from_slice(ab);
 	}
-	out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-	out.extend_from_slice(bytes);
-	out.extend_from_slice(&(offsets.len() as u32).to_le_bytes());
-	for o in offsets {
+	out.extend_from_slice(&(record.bytes.len() as u32).to_le_bytes());
+	out.extend_from_slice(record.bytes);
+	out.extend_from_slice(&(record.ttl_offsets.len() as u32).to_le_bytes());
+	for o in record.ttl_offsets {
 		out.extend_from_slice(&o.to_le_bytes());
 	}
 }
@@ -646,7 +660,7 @@ struct ParsedEntry {
 	stored: Stored,
 }
 
-/// parses one snapshot record.
+/// parses one snapshot record, advancing `r` past it.
 fn read_record(r: &mut Reader) -> Option<ParsedEntry> {
 	let name_len = r.u16()? as usize;
 	let name = String::from_utf8_lossy(r.take(name_len)?).into_owned();
@@ -788,7 +802,7 @@ fn adjust_ttls(message: &Message, ttl: u32) -> Message {
 mod tests {
 	use std::str::FromStr;
 
-	use bulwark_upstream::QueryKey;
+	use bulwark_upstream::transport::QueryKey;
 	use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 	use hickory_proto::rr::rdata::A;
 	use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
@@ -820,7 +834,10 @@ mod tests {
 
 	#[test]
 	fn caches_and_returns_with_decreasing_ttl() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		cache.insert(key("a.com."), &answer("a.com.", 100));
 		let hit = cache.get(&key("a.com."), 0).unwrap();
 		assert!(!hit.freshness.requires_refresh());
@@ -831,7 +848,11 @@ mod tests {
 
 	#[test]
 	fn min_ttl_clamp_raises_short_ttls() {
-		let cache = DnsCache::new(100, 60, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			min_ttl: 60,
+			..Default::default()
+		});
 		cache.insert(key("b.com."), &answer("b.com.", 5));
 		let hit = cache.get(&key("b.com."), 0).unwrap();
 		assert!(hit.response.into_message().answers[0].ttl >= 59);
@@ -839,7 +860,11 @@ mod tests {
 
 	#[test]
 	fn max_ttl_clamp_caps_long_ttls() {
-		let cache = DnsCache::new(100, 0, 100, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			max_ttl: 100,
+			..Default::default()
+		});
 		cache.insert(key("c.com."), &answer("c.com.", 100_000));
 		let hit = cache.get(&key("c.com."), 0).unwrap();
 		assert!(hit.response.into_message().answers[0].ttl <= 100);
@@ -847,14 +872,20 @@ mod tests {
 
 	#[test]
 	fn expired_entry_is_a_miss_without_optimistic() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		cache.insert(key("d.com."), &answer("d.com.", 1));
 		assert!(cache.get(&key("missing.com."), 0).is_none());
 	}
 
 	#[test]
 	fn does_not_cache_servfail() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		let mut m = answer("e.com.", 100);
 		m.answers.clear();
 		m.metadata.response_code = ResponseCode::ServFail;
@@ -864,7 +895,10 @@ mod tests {
 
 	#[test]
 	fn negative_response_uses_default_ttl() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		let mut m = answer("f.com.", 100);
 		m.answers.clear();
 		m.metadata.response_code = ResponseCode::NXDomain;
@@ -874,17 +908,28 @@ mod tests {
 
 	#[test]
 	fn reconfigure_disables_and_clears() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		cache.insert(key("g.com."), &answer("g.com.", 100));
 		assert_eq!(cache.len(), 1);
-		cache.reconfigure(false, 100, 0, 0, 0);
+		cache.reconfigure(CacheSettings {
+			enabled: false,
+			capacity: 100,
+			..Default::default()
+		});
 		assert!(cache.get(&key("g.com."), 0).is_none());
 		assert_eq!(cache.len(), 0);
 	}
 
 	#[test]
 	fn optimistic_serves_stale_within_window() {
-		let cache = DnsCache::new(100, 0, 0, 3600);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			stale_max_age: 3600,
+			..Default::default()
+		});
 		cache.insert(key("h.com."), &answer("h.com.", 1));
 		{
 			let mut map = cache.shard(&key("h.com.")).lock();
@@ -905,7 +950,11 @@ mod tests {
 
 	#[test]
 	fn counters_split_fresh_from_stale_and_track_refreshes() {
-		let cache = DnsCache::new(100, 0, 0, 3600);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			stale_max_age: 3600,
+			..Default::default()
+		});
 		cache.insert(key("c.com."), &answer("c.com.", 1));
 
 		cache.get(&key("c.com."), 0).expect("fresh hit");
@@ -940,11 +989,17 @@ mod tests {
 
 	#[test]
 	fn snapshot_roundtrips_fresh_entry() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		cache.insert(key("a.com."), &answer("a.com.", 100));
 		let blob = cache.export_snapshot();
 
-		let restored = DnsCache::new(100, 0, 0, 0);
+		let restored = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		assert_eq!(restored.import_snapshot(&blob), 1);
 		let hit = restored.get(&key("a.com."), 0).expect("restored hit");
 		assert!(!hit.freshness.requires_refresh());
@@ -954,11 +1009,17 @@ mod tests {
 
 	#[test]
 	fn snapshot_preserves_answers_and_rcode_for_logging() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		cache.insert(key("a.com."), &answer("a.com.", 100));
 		let blob = cache.export_snapshot();
 
-		let restored = DnsCache::new(100, 0, 0, 0);
+		let restored = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		restored.import_snapshot(&blob);
 		match restored.get(&key("a.com."), 0).unwrap().response {
 			CachedResponse::Wire { rcode, answers, .. } => {
@@ -971,7 +1032,11 @@ mod tests {
 
 	#[test]
 	fn snapshot_keeps_stale_servable_entry() {
-		let cache = DnsCache::new(100, 0, 0, 3600);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			stale_max_age: 3600,
+			..Default::default()
+		});
 		cache.insert(key("h.com."), &answer("h.com.", 1));
 		{
 			let mut map = cache.shard(&key("h.com.")).lock();
@@ -980,7 +1045,11 @@ mod tests {
 		}
 		let blob = cache.export_snapshot();
 
-		let restored = DnsCache::new(100, 0, 0, 3600);
+		let restored = DnsCache::new(CacheSettings {
+			capacity: 100,
+			stale_max_age: 3600,
+			..Default::default()
+		});
 		assert_eq!(restored.import_snapshot(&blob), 1);
 		assert!(restored
 			.get(&key("h.com."), 0)
@@ -991,7 +1060,11 @@ mod tests {
 
 	#[test]
 	fn snapshot_drops_dead_entry() {
-		let cache = DnsCache::new(100, 0, 0, 5);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			stale_max_age: 5,
+			..Default::default()
+		});
 		cache.insert(key("d.com."), &answer("d.com.", 1));
 		{
 			let mut map = cache.shard(&key("d.com.")).lock();
@@ -1000,13 +1073,20 @@ mod tests {
 		}
 		let blob = cache.export_snapshot();
 
-		let restored = DnsCache::new(100, 0, 0, 5);
+		let restored = DnsCache::new(CacheSettings {
+			capacity: 100,
+			stale_max_age: 5,
+			..Default::default()
+		});
 		assert_eq!(restored.import_snapshot(&blob), 0);
 	}
 
 	#[test]
 	fn import_ignores_garbage() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		assert_eq!(cache.import_snapshot(b""), 0);
 		assert_eq!(cache.import_snapshot(b"not a snapshot at all"), 0);
 		let mut blob = SNAPSHOT_MAGIC.to_vec();
@@ -1017,7 +1097,10 @@ mod tests {
 
 	#[test]
 	fn stale_window_zero_disables_serve_stale() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		cache.insert(key("i.com."), &answer("i.com.", 1));
 		{
 			let mut map = cache.shard(&key("i.com.")).lock();
@@ -1029,7 +1112,10 @@ mod tests {
 
 	#[test]
 	fn dnssec_do_query_does_not_reuse_non_do_entry() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		let plain = key("dnssec.test.");
 		let with_do = QueryKey {
 			dnssec_ok: true,
@@ -1053,7 +1139,10 @@ mod tests {
 
 	#[test]
 	fn snapshot_roundtrips_dnssec_flags() {
-		let cache = DnsCache::new(100, 0, 0, 0);
+		let cache = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		let k = QueryKey {
 			dnssec_ok: true,
 			checking_disabled: true,
@@ -1062,7 +1151,10 @@ mod tests {
 		cache.insert(k.clone(), &answer("flags.test.", 60));
 		let blob = cache.export_snapshot();
 
-		let restored = DnsCache::new(100, 0, 0, 0);
+		let restored = DnsCache::new(CacheSettings {
+			capacity: 100,
+			..Default::default()
+		});
 		assert_eq!(restored.import_snapshot(&blob), 1);
 		assert!(restored.get(&key("flags.test."), 0).is_none());
 		assert!(restored.get(&k, 0).is_some());

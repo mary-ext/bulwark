@@ -275,9 +275,9 @@ impl Upstream {
 	pub fn stat(&self) -> UpstreamStat {
 		let h = self.health.lock();
 		UpstreamStat {
+			kind: self.spec.kind,
 			spec: self.spec.display.clone(),
 			name: self.name.clone(),
-			kind: self.spec.kind,
 			up: h.is_up(),
 			avg_rtt_ms: h.routing_latency_ms(),
 			last_rtt_ms: h.last_rtt_ms,
@@ -290,9 +290,12 @@ impl Upstream {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpstreamStat {
+	/// protocol used to reach the upstream.
+	pub kind: TransportKind,
+	/// upstream spec as configured.
 	pub spec: String,
 	pub name: String,
-	pub kind: TransportKind,
+	/// whether the upstream is considered healthy.
 	pub up: bool,
 	pub avg_rtt_ms: Option<f64>,
 	pub last_rtt_ms: Option<f64>,
@@ -426,8 +429,7 @@ impl UpstreamPool {
 				drop(map);
 				let order = self.failover_order();
 				let timeout = self.settings.query_timeout;
-				let mut q = query.clone();
-				normalize_upstream_edns(&mut q);
+				let q = normalize_upstream_edns(query.clone());
 				let fut: ResolveFuture = async move { resolve_sequential(order, q, timeout).await }
 					.boxed()
 					.shared();
@@ -625,14 +627,29 @@ async fn plain_addr(spec: &UpstreamSpec, bootstrap: &Bootstrap) -> Result<Socket
 		}
 	}
 }
-fn probe_query() -> Message {
+
+// #endregion
+
+// #region queries
+
+fn recursive_query(name: Name, rtype: RecordType) -> Message {
 	let mut msg = Message::new(rand::random(), MessageType::Query, OpCode::Query);
 	msg.metadata.recursion_desired = true;
-	let mut q = Query::query(Name::from_str(".").unwrap(), RecordType::NS);
+	let mut q = Query::query(name, rtype);
 	q.set_query_class(DNSClass::IN);
 	msg.queries.push(q);
 	msg
 }
+
+fn probe_query() -> Message {
+	recursive_query(Name::root(), RecordType::NS)
+}
+
+/// times one query through a throwaway connection to `spec_str`.
+///
+/// # Errors
+///
+/// returns an error if the spec is invalid or the upstream does not answer within `timeout`.
 pub async fn test_spec(
 	spec_str: &str,
 	bootstrap: SharedBootstrap,
@@ -640,11 +657,8 @@ pub async fn test_spec(
 ) -> Result<Duration> {
 	let spec = UpstreamSpec::parse(spec_str)?;
 	let transport = make_transport(&spec, bootstrap).await?;
-	let mut msg = Message::new(rand::random(), MessageType::Query, OpCode::Query);
-	msg.metadata.recursion_desired = true;
-	let mut q = Query::query(Name::from_str("example.com.").unwrap(), RecordType::A);
-	q.set_query_class(DNSClass::IN);
-	msg.queries.push(q);
+	let name = Name::from_str("example.com.").map_err(|e| UpstreamError::Proto(e.to_string()))?;
+	let msg = recursive_query(name, RecordType::A);
 
 	let (_, rtt) = timed_query(&*transport, &msg, timeout).await?;
 	Ok(rtt)

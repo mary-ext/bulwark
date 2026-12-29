@@ -1,4 +1,7 @@
-use bulwark_filter::{compile_one, ClientInfo};
+//! measures filter engine build time.
+
+use bulwark_filter::list::compile_one;
+use bulwark_filter::rule::ClientInfo;
 use std::time::Instant;
 fn main() {
 	let mut text = String::new();

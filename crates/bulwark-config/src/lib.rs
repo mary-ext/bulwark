@@ -8,7 +8,11 @@ use std::path::Path;
 use serde::{Deserialize, Deserializer, Serialize};
 
 mod defaults;
-use defaults::*;
+use defaults::{
+	btrue, default_block_ipv4, default_block_ipv6, default_bootstrap, default_cache_size,
+	default_dns_bind, default_http_bind, default_log_retention_days, default_max_ttl,
+	default_stats_days, default_upstreams, five, one, ten,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

@@ -16,7 +16,7 @@ impl std::hash::Hasher for IdentityHasher {
 	}
 	#[inline]
 	fn write_u32(&mut self, i: u32) {
-		self.0 = i as u64;
+		self.0 = u64::from(i);
 	}
 	#[inline]
 	fn write_u64(&mut self, i: u64) {
@@ -24,7 +24,7 @@ impl std::hash::Hasher for IdentityHasher {
 	}
 	fn write(&mut self, bytes: &[u8]) {
 		for &b in bytes {
-			self.0 = self.0.rotate_left(8) ^ b as u64;
+			self.0 = self.0.rotate_left(8) ^ u64::from(b);
 		}
 	}
 }
@@ -45,41 +45,52 @@ mod kind {
 /// fixed-size rule record indexing shared arenas.
 #[derive(Debug, Clone)]
 struct RuleRecord {
+	/// one of the [`kind`] tags.
+	kind: u8,
+	/// which loaded list this rule came from.
+	list_id: u16,
+	action: Action,
 	/// source-line offset in `raw_arena`.
 	raw_start: u32,
+	/// source-line length, saturated at `u16::MAX`.
+	raw_len: u16,
 	/// for exact/subdomain rules: span start of the normalised domain in
 	/// `domain_arena`. for wildcard/regex rules: index into `regexes`.
 	dom_or_re: u32,
-	/// index into `mods`, or [`NO_MODS`].
-	mods_idx: u32,
-	/// source-line length, saturated at `u16::MAX`.
-	raw_len: u16,
-	/// which loaded list this rule came from.
-	list_id: u16,
 	/// domain length, or zero for wildcard/regex rules.
 	dom_len: u8,
-	action: Action,
-	/// one of the [`kind`] tags.
-	kind: u8,
+	/// index into `mods`, or [`NO_MODS`].
+	mods_idx: u32,
 }
 
 /// where a matching rule came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchInfo {
-	pub rule: String,
-	pub list_id: u32,
+	/// index of the rule within its engine; not stable across rebuilds.
 	pub rule_id: u32,
+	/// list the rule was loaded from; 0 is the custom rules.
+	pub list_id: u32,
+	/// the rule's source line.
+	pub rule: String,
 }
 
 /// the outcome of matching a query against the rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-	/// not filtered. `rule` is `Some` when an explicit `@@` exception matched.
-	Allow { rule: Option<MatchInfo> },
+	/// not filtered.
+	Allow {
+		/// the explicit `@@` exception that matched, if any.
+		rule: Option<MatchInfo>,
+	},
 	/// the query should be blocked.
 	Block(MatchInfo),
 	/// the response should be rewritten.
-	Rewrite { info: MatchInfo, data: RewriteData },
+	Rewrite {
+		/// the rule that matched.
+		info: MatchInfo,
+		/// what to answer with.
+		data: RewriteData,
+	},
 }
 
 impl Verdict {
@@ -133,7 +144,7 @@ impl DomainIndex {
 /// token-indexed and fallback wildcard/regex scans.
 #[derive(Debug, Default)]
 struct ScanGroup {
-	scan_index: HashMap<u32, Vec<u32>, BuildIdentityHasher>,
+	scan_index: TokenIndex,
 	fallback_sets: Vec<(regex::RegexSet, Vec<u32>)>,
 	fallback_individual: Vec<u32>,
 }
@@ -156,39 +167,42 @@ impl ScanGroup {
 	}
 }
 
-/// builds a scan group using each rule's rarest safe token.
+/// maps each rule's rarest safe token to its rule ids.
+type TokenIndex = HashMap<u32, Vec<u32>, BuildIdentityHasher>;
+
+/// indexes `(rule_id, tokens)` pairs by rarest token, also returning the rules without tokens.
+fn index_by_rarest_token(meta: &[(u32, Vec<u32>)]) -> (TokenIndex, Vec<u32>) {
+	let mut token_freq: HashMap<u32, u32, ahash::RandomState> = HashMap::default();
+	for (_, toks) in meta {
+		for &t in toks {
+			*token_freq.entry(t).or_default() += 1;
+		}
+	}
+	let mut index = TokenIndex::default();
+	let mut unindexed: Vec<u32> = Vec::new();
+	for (id, toks) in meta {
+		let rarest = toks
+			.iter()
+			.min_by_key(|t| token_freq.get(t).copied().unwrap_or(0))
+			.copied();
+		match rarest {
+			Some(tok) => index.entry(tok).or_default().push(*id),
+			None => unindexed.push(*id),
+		}
+	}
+	(index, unindexed)
+}
+
+/// builds a scan group, compiling the rules in `fallback` into chunked regex sets.
 fn build_scan_group(
-	meta: Vec<(u32, Vec<u32>)>,
+	scan_index: TokenIndex,
+	fallback: &[u32],
 	records: &[RuleRecord],
 	regexes: &[regex::Regex],
-	token_index: bool,
 ) -> ScanGroup {
-	let mut scan_index: HashMap<u32, Vec<u32>, BuildIdentityHasher> = HashMap::default();
-	let mut scan_fallback: Vec<u32> = Vec::new();
-	if token_index {
-		let mut token_freq: HashMap<u32, u32, ahash::RandomState> = HashMap::default();
-		for (_, toks) in &meta {
-			for &t in toks {
-				*token_freq.entry(t).or_default() += 1;
-			}
-		}
-		for (id, toks) in &meta {
-			let best = toks
-				.iter()
-				.min_by_key(|t| token_freq.get(t).copied().unwrap_or(0))
-				.copied();
-			match best {
-				Some(tok) => scan_index.entry(tok).or_default().push(*id),
-				None => scan_fallback.push(*id),
-			}
-		}
-	} else {
-		scan_fallback.extend(meta.iter().map(|(id, _)| *id));
-	}
-
 	let mut fallback_sets: Vec<(regex::RegexSet, Vec<u32>)> = Vec::new();
 	let mut fallback_individual: Vec<u32> = Vec::new();
-	for chunk in scan_fallback.chunks(FALLBACK_CHUNK) {
+	for chunk in fallback.chunks(FALLBACK_CHUNK) {
 		let mut pats: Vec<&str> = Vec::with_capacity(chunk.len());
 		let mut ids: Vec<u32> = Vec::with_capacity(chunk.len());
 		for &id in chunk {
@@ -293,11 +307,11 @@ impl FilterEngine {
 				rule, index_tokens, ..
 			} = br;
 			let Rule {
+				list_id,
 				raw,
 				action,
 				pattern,
 				mods: rule_mods,
-				list_id,
 				..
 			} = rule;
 
@@ -368,20 +382,23 @@ impl FilterEngine {
 			};
 
 			records.push(RuleRecord {
+				kind,
+				list_id: list_id as u16,
+				action,
 				raw_start,
 				raw_len,
 				dom_or_re,
 				dom_len,
-				list_id: list_id as u16,
 				mods_idx,
-				action,
-				kind,
 			});
 		}
 		let content_hash = ch.finish();
 
-		let override_scan = build_scan_group(override_meta, &records, &regexes, false);
-		let block_scan = build_scan_group(block_meta, &records, &regexes, true);
+		let override_ids: Vec<u32> = override_meta.into_iter().map(|(id, _)| id).collect();
+		let override_scan =
+			build_scan_group(TokenIndex::default(), &override_ids, &records, &regexes);
+		let (block_index, block_unindexed) = index_by_rarest_token(&block_meta);
+		let block_scan = build_scan_group(block_index, &block_unindexed, &records, &regexes);
 
 		let exact = DomainIndex::build(exact_pairs);
 		let subdomain = DomainIndex::build(sub_pairs);
@@ -495,8 +512,8 @@ impl FilterEngine {
 		]
 	}
 
-	/// collects exact and subdomain candidates by hash.
-	fn collect_domain(&self, domain: &str, out: &mut Vec<u32>) {
+	/// appends exact and subdomain candidates to `out` by hash.
+	fn collect_domain_into(&self, domain: &str, out: &mut Vec<u32>) {
 		if !self.exact.is_empty() {
 			out.extend_from_slice(self.exact.get(self.dhash.hash_one(domain)));
 		}
@@ -512,8 +529,8 @@ impl FilterEngine {
 		}
 	}
 
-	/// collects matching wildcard and regex rules.
-	fn scan_group(&self, group: &ScanGroup, domain: &str, tokens: &[u32], out: &mut Vec<u32>) {
+	/// appends matching wildcard and regex rules to `out`.
+	fn scan_group_into(&self, group: &ScanGroup, domain: &str, tokens: &[u32], out: &mut Vec<u32>) {
 		let check = |id: u32, out: &mut Vec<u32>| {
 			let r = &self.rules[id as usize];
 			if (r.kind == kind::WILDCARD || r.kind == kind::REGEX)
@@ -541,27 +558,26 @@ impl FilterEngine {
 		}
 	}
 
-	/// updates the highest-priority applicable candidate.
-	fn consider(
+	/// returns the highest-priority applicable rule among `ids`; the earliest wins ties.
+	fn best_of(
 		&self,
 		ids: &[u32],
 		domain: &str,
 		rtype: &str,
 		client: &ClientInfo<'_>,
-		best: &mut Option<u32>,
-		best_prio: &mut u32,
-	) {
+	) -> Option<u32> {
+		let mut best: Option<(u32, u32)> = None;
 		for &id in ids {
 			let r = &self.rules[id as usize];
 			if !self.domain_matches(r, domain) || !self.applicable(r, domain, rtype, client) {
 				continue;
 			}
 			let prio = self.priority(r);
-			if best.is_none() || prio > *best_prio {
-				*best = Some(id);
-				*best_prio = prio;
+			if best.is_none_or(|(_, best_prio)| prio > best_prio) {
+				best = Some((id, prio));
 			}
 		}
+		best.map(|(id, _)| id)
 	}
 
 	/// checks rule modifiers against a query.
@@ -617,39 +633,22 @@ impl FilterEngine {
 		let best_id = CANDIDATES.with(|ccell| {
 			TOKENS.with(|tcell| {
 				let mut candidates = ccell.borrow_mut();
-				let mut best: Option<u32> = None;
-				let mut best_prio = 0u32;
-
 				candidates.clear();
-				self.collect_domain(domain, &mut candidates);
-				self.scan_group(&self.override_scan, domain, &[], &mut candidates);
-				self.consider(
-					&candidates,
-					domain,
-					rtype,
-					client,
-					&mut best,
-					&mut best_prio,
-				);
-
-				if best.is_none() && !self.block_scan.is_empty() {
-					let mut tokens = tcell.borrow_mut();
-					tokens.clear();
-					if !self.block_scan.scan_index.is_empty() {
-						crate::token::for_each_query_token(domain, |t| tokens.push(t));
-					}
-					candidates.clear();
-					self.scan_group(&self.block_scan, domain, &tokens, &mut candidates);
-					self.consider(
-						&candidates,
-						domain,
-						rtype,
-						client,
-						&mut best,
-						&mut best_prio,
-					);
+				self.collect_domain_into(domain, &mut candidates);
+				self.scan_group_into(&self.override_scan, domain, &[], &mut candidates);
+				let best = self.best_of(&candidates, domain, rtype, client);
+				if best.is_some() || self.block_scan.is_empty() {
+					return best;
 				}
-				best
+
+				let mut tokens = tcell.borrow_mut();
+				tokens.clear();
+				if !self.block_scan.scan_index.is_empty() {
+					crate::token::for_each_query_token(domain, |t| tokens.push(t));
+				}
+				candidates.clear();
+				self.scan_group_into(&self.block_scan, domain, &tokens, &mut candidates);
+				self.best_of(&candidates, domain, rtype, client)
 			})
 		});
 
@@ -658,9 +657,9 @@ impl FilterEngine {
 			Some(id) => {
 				let r = &self.rules[id as usize];
 				let info = MatchInfo {
-					rule: self.raw(r).to_string(),
-					list_id: r.list_id as u32,
 					rule_id: id,
+					list_id: u32::from(r.list_id),
+					rule: self.raw(r).to_string(),
 				};
 				match r.action {
 					Action::Allow => Verdict::Allow { rule: Some(info) },

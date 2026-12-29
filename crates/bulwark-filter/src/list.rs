@@ -72,19 +72,18 @@ impl Compiler {
 			stats,
 		} = self;
 		let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-		let mut active: Vec<BuildRule> = rules
+		let active: Vec<BuildRule> = rules
 			.into_iter()
 			.filter(|r| !badfilter_sigs.contains(&r.signature))
 			.filter(|r| seen.insert(r.signature.clone()))
 			.collect();
-		prune_redundant(&mut active);
-		(FilterEngine::from_rules(active), stats)
+		(FilterEngine::from_rules(prune_redundant(active)), stats)
 	}
 }
 
-/// removes plain blocks covered by an unmodified ancestor subdomain block.
-fn prune_redundant(active: &mut Vec<BuildRule>) {
-	let subsumers: HashSet<&str> = active
+/// drops plain blocks covered by an unmodified ancestor subdomain block.
+fn prune_redundant(mut rules: Vec<BuildRule>) -> Vec<BuildRule> {
+	let subsumers: HashSet<&str> = rules
 		.iter()
 		.filter_map(|br| {
 			if br.rule.action == Action::Block && br.rule.mods.is_none() {
@@ -96,19 +95,20 @@ fn prune_redundant(active: &mut Vec<BuildRule>) {
 		})
 		.collect();
 	if subsumers.is_empty() {
-		return;
+		return rules;
 	}
-	let keep: Vec<bool> = active
+	let keep: Vec<bool> = rules
 		.iter()
 		.map(|br| !is_redundant(br, &subsumers))
 		.collect();
 	drop(subsumers);
 	let mut i = 0;
-	active.retain(|_| {
+	rules.retain(|_| {
 		let k = keep[i];
 		i += 1;
 		k
 	});
+	rules
 }
 
 fn is_redundant(br: &BuildRule, subsumers: &HashSet<&str>) -> bool {
