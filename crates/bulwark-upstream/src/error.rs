@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use http::StatusCode;
+
 /// errors that can occur talking to an upstream resolver.
 #[derive(Debug, thiserror::Error, Clone)]
 pub enum UpstreamError {
@@ -26,6 +28,9 @@ pub enum UpstreamError {
 	/// an HTTP request failed or its response was unacceptable.
 	#[error("http error: {0}")]
 	Http(String),
+	/// an HTTP request was answered with a status other than success.
+	#[error("http error: status {0}")]
+	Status(StatusCode),
 	/// the upstream's hostname did not resolve.
 	#[error("bootstrap failed to resolve {0}")]
 	Bootstrap(String),

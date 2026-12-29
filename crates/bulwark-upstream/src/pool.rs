@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use crate::bootstrap::{Bootstrap, SharedBootstrap};
 use crate::connection::{PerQuery, Persistent};
 use crate::doh::DohTransport;
+use crate::doh_h3::H3Dialer;
 use crate::doq::QuicDialer;
 use crate::error::{Result, SharedResult, UpstreamError};
 use crate::selection::{Selector, Standing};
@@ -627,7 +628,11 @@ fn make_transport(spec: &UpstreamSpec, bootstrap: SharedBootstrap) -> Result<Box
 			let dialer = TlsDialer::new(spec)?;
 			Box::new(Persistent::new(spec.clone(), dialer, bootstrap))
 		}
-		TransportKind::Https => Box::new(DohTransport::new(spec, bootstrap)),
+		TransportKind::Https if spec.force_http3 => {
+			let dialer = H3Dialer::new(spec)?;
+			Box::new(Persistent::new(spec.clone(), dialer, bootstrap))
+		}
+		TransportKind::Https => Box::new(DohTransport::new(spec, bootstrap)?),
 		TransportKind::Quic => {
 			let dialer = QuicDialer::new(spec)?;
 			Box::new(Persistent::new(spec.clone(), dialer, bootstrap))

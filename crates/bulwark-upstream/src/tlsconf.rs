@@ -58,20 +58,20 @@ pub mod test_roots {
 	/// # Panics
 	///
 	/// panics if another thread panicked while registering a CA.
-	pub fn extra_roots() -> Vec<CertificateDer<'static>> {
+	pub(super) fn extra_roots() -> Vec<CertificateDer<'static>> {
 		store().lock().unwrap().clone()
 	}
 }
 
 /// a rustls client config for DoT (no special ALPN required).
-pub fn dot_config() -> Arc<ClientConfig> {
+pub(crate) fn dot_config() -> Arc<ClientConfig> {
 	static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 	CFG.get_or_init(|| Arc::new(config_builder().with_no_client_auth()))
 		.clone()
 }
 
 /// a rustls client config for DoQ: TLS 1.3 only with the `doq` ALPN token.
-pub fn doq_config() -> Arc<ClientConfig> {
+pub(crate) fn doq_config() -> Arc<ClientConfig> {
 	static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 	CFG.get_or_init(|| {
 		let mut cfg = config_builder().with_no_client_auth();
@@ -81,26 +81,33 @@ pub fn doq_config() -> Arc<ClientConfig> {
 	.clone()
 }
 
-/// a rustls client config for DoH over TCP, trusting the system's certificates. loading those is slow, so
-/// it happens only once.
+/// a rustls client config for HTTPS, trusting the system's certificates and offering the given ALPN
+/// protocols.
 ///
 /// # Errors
 ///
 /// returns [`UpstreamError::Tls`] if there are no usable certificates.
-pub fn doh_config() -> Result<ClientConfig> {
+pub fn https_config(alpn: &[&[u8]]) -> Result<Arc<ClientConfig>> {
+	let mut cfg = system_config()?.clone();
+	cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+	Ok(Arc::new(cfg))
+}
+
+/// a rustls client config trusting the system's certificates. loading those is slow, so it happens
+/// only once.
+fn system_config() -> Result<&'static ClientConfig> {
 	static CFG: OnceLock<ClientConfig> = OnceLock::new();
 	if let Some(cfg) = CFG.get() {
-		return Ok(cfg.clone());
+		return Ok(cfg);
 	}
 	let tls = |e: rustls::Error| UpstreamError::Tls(e.to_string());
 	let provider = Arc::new(aws_lc_rs::default_provider());
 	let verifier = Verifier::new_with_extra_roots(extra_roots(), provider.clone()).map_err(tls)?;
-	let mut cfg = ClientConfig::builder_with_provider(provider)
+	let cfg = ClientConfig::builder_with_provider(provider)
 		.with_safe_default_protocol_versions()
 		.map_err(tls)?
 		.dangerous()
 		.with_custom_certificate_verifier(Arc::new(verifier))
 		.with_no_client_auth();
-	cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-	Ok(CFG.get_or_init(|| cfg).clone())
+	Ok(CFG.get_or_init(|| cfg))
 }

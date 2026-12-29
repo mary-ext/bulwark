@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
 use tokio::io::{split, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, WriteHalf};
 use tokio::net::TcpStream;
@@ -102,6 +103,27 @@ async fn connect_tcp(addr: SocketAddr) -> Result<TcpStream> {
 	Ok(stream)
 }
 
+/// opens a TLS stream.
+pub(crate) async fn connect_tls(
+	config: Arc<ClientConfig>,
+	server_name: ServerName<'static>,
+	addr: SocketAddr,
+) -> Result<TlsStream<TcpStream>> {
+	let tcp = connect_tcp(addr).await?;
+	let tls = TlsConnector::from(config).connect(server_name, tcp).await;
+	tls.map_err(|e| UpstreamError::Tls(e.to_string()))
+}
+
+/// the name that an upstream's certificate must be valid for.
+///
+/// # Errors
+///
+/// returns [`UpstreamError::Tls`] if the host is not a valid TLS server name.
+pub(crate) fn tls_server_name(spec: &UpstreamSpec) -> Result<ServerName<'static>> {
+	ServerName::try_from(spec.server_name())
+		.map_err(|e| UpstreamError::Tls(format!("invalid server name: {e}")))
+}
+
 /// opens plain TCP connections.
 pub(crate) struct TcpDialer;
 
@@ -113,10 +135,9 @@ impl Dial for TcpDialer {
 	}
 }
 
-/// opens TLS connections.
+/// opens DNS-over-TLS connections.
 pub(crate) struct TlsDialer {
 	server_name: ServerName<'static>,
-	connector: TlsConnector,
 }
 
 impl TlsDialer {
@@ -127,9 +148,7 @@ impl TlsDialer {
 	/// returns [`UpstreamError::Tls`] if the host is not a valid TLS server name.
 	pub(crate) fn new(spec: &UpstreamSpec) -> Result<Self> {
 		Ok(Self {
-			server_name: ServerName::try_from(spec.server_name())
-				.map_err(|e| UpstreamError::Tls(format!("invalid server name: {e}")))?,
-			connector: TlsConnector::from(dot_config()),
+			server_name: tls_server_name(spec)?,
 		})
 	}
 }
@@ -138,9 +157,7 @@ impl Dial for TlsDialer {
 	type Conn = StreamConnection<TlsStream<TcpStream>>;
 
 	async fn dial(&self, addr: SocketAddr) -> Result<Self::Conn> {
-		let tcp = connect_tcp(addr).await?;
-		let tls = self.connector.connect(self.server_name.clone(), tcp).await;
-		let tls = tls.map_err(|e| UpstreamError::Tls(e.to_string()))?;
+		let tls = connect_tls(dot_config(), self.server_name.clone(), addr).await?;
 		Ok(StreamConnection::new(tls))
 	}
 }

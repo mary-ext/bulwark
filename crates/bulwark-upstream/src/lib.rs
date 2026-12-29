@@ -11,6 +11,8 @@ pub mod tlsconf;
 pub mod transport;
 
 mod connection;
+mod doh_h12;
+mod doh_h3;
 mod doq;
 mod selection;
 mod stream;

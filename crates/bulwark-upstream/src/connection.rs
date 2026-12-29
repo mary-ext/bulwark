@@ -65,6 +65,22 @@ async fn dial_any<D: Dial>(
 	dialer.dial(SocketAddr::new(*last, spec.port)).await
 }
 
+/// returns a copy of the query with a transaction id of zero, for transports that pair queries with
+/// responses by themselves.
+pub(crate) fn with_zero_id(query: &[u8]) -> Vec<u8> {
+	let mut query = query.to_vec();
+	query[..2].fill(0);
+	query
+}
+
+/// fails unless a response answers the query.
+pub(crate) fn check_answer(query: &[u8], response: &[u8]) -> Result<()> {
+	if answers(query, response) {
+		return Ok(());
+	}
+	Err(UpstreamError::Proto("response does not match query".into()))
+}
+
 /// the local address for sockets that talk to `remote`.
 pub(crate) fn local_for(remote: SocketAddr) -> SocketAddr {
 	match remote {
@@ -147,6 +163,8 @@ impl<D: Dial> Persistent<D> {
 		if let Some(conn) = self.open_connection().await {
 			match conn.exchange(query).await {
 				Ok(response) => return Ok(response),
+				// the connection works, as the server has responded.
+				Err(e @ UpstreamError::Status(_)) => return Err(e),
 				Err(e) => {
 					tracing::debug!(upstream = %self.spec, error = %e, "retrying on a new connection");
 					stale = Some(conn);
