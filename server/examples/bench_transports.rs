@@ -211,7 +211,7 @@ async fn main() {
 	let want = |name: &str| only.as_ref().is_none_or(|v| v.iter().any(|t| t == name));
 	if std::env::var("RUST_LOG").is_ok() {
 		tracing_subscriber::fmt()
-			.with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+			.with_max_level(tracing::Level::DEBUG)
 			.init();
 	}
 

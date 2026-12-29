@@ -46,7 +46,6 @@ futures = "0.3"
 
 # web
 axum = { version = "0.8", features = ["macros"] }
-rust-embed = { version = "8", features = ["mime-guess"] }
 utoipa = { version = "6", features = ["axum_extras"] }
 
 # TLS / QUIC / HTTP for upstream transports
@@ -68,7 +67,7 @@ serde_yaml = "0.9"
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt"] }
 parking_lot = "0.13"
 arc-swap = "1"
 regex = "1"
@@ -81,9 +80,8 @@ idna = "1"
 ipnet = { version = "2", features = ["serde"] }
 argon2 = "0.6"
 base64 = "0.23"
-# stateless session signing.
-hmac = "0.13"
-sha2 = "0.11"
+# stateless session signing, with what rustls uses.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 
 [profile.release]
 opt-level = 3

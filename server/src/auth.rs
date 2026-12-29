@@ -5,14 +5,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
+use aws_lc_rs::hmac;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use hmac::{Hmac, KeyInit, Mac};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
-
-type HmacSha256 = Hmac<Sha256>;
 
 /// hash a plaintext password with Argon2id.
 ///
@@ -64,7 +61,7 @@ struct Claims {
 
 /// issues and verifies stateless HMAC-signed sessions.
 pub struct SessionSigner {
-	secret: Vec<u8>,
+	key: hmac::Key,
 	ttl: Duration,
 }
 
@@ -74,14 +71,14 @@ impl SessionSigner {
 		let secret = B64
 			.decode(secret_b64)
 			.unwrap_or_else(|_| secret_b64.as_bytes().to_vec());
-		Self { secret, ttl }
+		Self {
+			key: hmac::Key::new(hmac::HMAC_SHA256, &secret),
+			ttl,
+		}
 	}
 
 	fn sign(&self, signing_input: &str) -> String {
-		let mut mac =
-			HmacSha256::new_from_slice(&self.secret).expect("HMAC accepts any key length");
-		mac.update(signing_input.as_bytes());
-		B64.encode(mac.finalize().into_bytes())
+		B64.encode(hmac::sign(&self.key, signing_input.as_bytes()))
 	}
 
 	/// issue a new session token valid for `ttl`.
@@ -131,10 +128,8 @@ impl SessionSigner {
 			return None;
 		}
 		let expected = B64.decode(sig).ok()?;
-		let mut mac =
-			HmacSha256::new_from_slice(&self.secret).expect("HMAC accepts any key length");
-		mac.update(format!("{header}.{payload}").as_bytes());
-		mac.verify_slice(&expected).ok()?;
+		let signing_input = format!("{header}.{payload}");
+		hmac::verify(&self.key, signing_input.as_bytes(), &expected).ok()?;
 
 		serde_json::from_slice(&B64.decode(payload).ok()?).ok()
 	}
@@ -184,6 +179,18 @@ mod tests {
 		assert!(s.verify(&s.issue()));
 		assert_eq!(s.check("bogus"), SessionVerdict::Invalid);
 		assert_eq!(s.check("a.b.c"), SessionVerdict::Invalid);
+	}
+
+	#[test]
+	fn signatures_are_standard_hs256() {
+		// the example from RFC 7515, appendix A.1.
+		let secret = "AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow";
+		let signer = SessionSigner::new(secret, Duration::ZERO);
+		let input = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ";
+		assert_eq!(
+			signer.sign(input),
+			"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+		);
 	}
 
 	#[test]

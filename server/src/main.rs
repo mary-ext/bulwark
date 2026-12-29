@@ -9,7 +9,9 @@ use bulwark::app::{self, AppState, Paths};
 use bulwark::{api, assets, auth, persist};
 use bulwark_config::Config;
 use bulwark_engine::querylog::QueryLog;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// threads that run the server. a home network keeps one of them busy at most, and the second keeps
 /// answering while a request to the web UI takes longer.
@@ -140,8 +142,10 @@ async fn run() -> anyhow::Result<()> {
 }
 
 fn init_tracing() {
-	let filter = EnvFilter::try_from_env("BULWARK_LOG")
-		.unwrap_or_else(|_| EnvFilter::new("info,bulwark=info"));
+	let filter: Option<Targets> = std::env::var("BULWARK_LOG")
+		.ok()
+		.and_then(|directives| directives.parse().ok());
+	let filter = filter.unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO));
 	tracing_subscriber::registry()
 		.with(filter)
 		.with(tracing_subscriber::fmt::layer())
