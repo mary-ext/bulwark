@@ -2,29 +2,17 @@
 //!
 //! run with `cargo run --release --example transport_footprint -p bulwark`.
 
-use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
+use mocks::{build_pool, env_usize, generate_certs, query, report, spawn_mock, TRANSPORTS};
+
+mod mocks;
 
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-use bulwark_wire::consts::TYPE_A;
-use bulwark_wire::query::QueryKey;
-use hickory_proto::op::{Message, MessageType, ResponseCode};
-use hickory_proto::rr::rdata::A;
-use hickory_proto::rr::{RData, Record};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, UdpSocket};
 
-fn env_usize(key: &str, default: usize) -> usize {
-	std::env::var(key)
-		.ok()
-		.and_then(|v| v.parse().ok())
-		.unwrap_or(default)
-}
 fn rss_bytes() -> u64 {
 	let Ok(statm) = std::fs::read_to_string("/proc/self/statm") else {
 		return 0;
@@ -52,125 +40,6 @@ fn mark(label: &str, prev: &mut u64) {
 	*prev = now;
 }
 
-fn query(name: &str) -> QueryKey {
-	QueryKey::for_name(name, TYPE_A).unwrap()
-}
-
-fn answer(query: &Message) -> Message {
-	let mut resp = query.clone();
-	resp.metadata.message_type = MessageType::Response;
-	resp.metadata.recursion_available = true;
-	if let Some(q) = query.queries.first() {
-		resp.metadata.response_code = ResponseCode::NoError;
-		resp.answers.push(Record::from_rdata(
-			q.name().clone(),
-			300,
-			RData::A(A(Ipv4Addr::new(1, 2, 3, 4))),
-		));
-	}
-	resp
-}
-
-async fn respond(bytes: &[u8], delay: Duration) -> Option<Vec<u8>> {
-	let query = Message::from_vec(bytes).ok()?;
-	let out = answer(&query).to_vec().ok()?;
-	if !delay.is_zero() {
-		tokio::time::sleep(delay).await;
-	}
-	Some(out)
-}
-
-async fn mock_udp(delay: Duration) -> String {
-	let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-	let addr = sock.local_addr().unwrap();
-	tokio::spawn(async move {
-		let mut buf = vec![0u8; 4096];
-		loop {
-			let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
-				break;
-			};
-			let data = buf[..n].to_vec();
-			let sock = sock.clone();
-			tokio::spawn(async move {
-				if let Some(out) = respond(&data, delay).await {
-					let _ = sock.send_to(&out, peer).await;
-				}
-			});
-		}
-	});
-	format!("udp://{addr}")
-}
-
-async fn read_prefixed<R: AsyncReadExt + Unpin>(r: &mut R) -> Option<Vec<u8>> {
-	let mut len = [0u8; 2];
-	r.read_exact(&mut len).await.ok()?;
-	let n = u16::from_be_bytes(len) as usize;
-	let mut buf = vec![0u8; n];
-	r.read_exact(&mut buf).await.ok()?;
-	Some(buf)
-}
-
-async fn write_prefixed<W: AsyncWriteExt + Unpin>(w: &mut W, msg: &[u8]) -> std::io::Result<()> {
-	let mut framed = Vec::with_capacity(msg.len() + 2);
-	framed.extend_from_slice(&(msg.len() as u16).to_be_bytes());
-	framed.extend_from_slice(msg);
-	w.write_all(&framed).await?;
-	w.flush().await
-}
-
-async fn mock_tcp(delay: Duration) -> String {
-	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-	let addr = listener.local_addr().unwrap();
-	tokio::spawn(async move {
-		while let Ok((mut stream, _)) = listener.accept().await {
-			stream.set_nodelay(true).ok();
-			tokio::spawn(async move {
-				while let Some(msg) = read_prefixed(&mut stream).await {
-					if let Some(out) = respond(&msg, delay).await {
-						if write_prefixed(&mut stream, &out).await.is_err() {
-							break;
-						}
-					}
-				}
-			});
-		}
-	});
-	format!("tcp://{addr}")
-}
-
-fn report(label: &str, mut ns: Vec<u64>) {
-	if ns.is_empty() {
-		println!("  {label:<28} (no samples)");
-		return;
-	}
-	ns.sort_unstable();
-	let n = ns.len();
-	let pct = |q: f64| ns[(((n as f64) * q) as usize).min(n - 1)];
-	println!(
-		"  {label:<28} p50={:>7.1}µs  p90={:>7.1}  p99={:>7.1}  max={:>7.1}µs",
-		pct(0.50) as f64 / 1000.0,
-		pct(0.90) as f64 / 1000.0,
-		pct(0.99) as f64 / 1000.0,
-		ns[n - 1] as f64 / 1000.0,
-	);
-}
-
-fn build_pool(spec: &str) -> Arc<UpstreamPool> {
-	Arc::new(
-		UpstreamPool::build(
-			&[PoolEntry {
-				spec: spec.to_string(),
-				name: Some("mock".into()),
-			}],
-			PoolSettings {
-				query_timeout: Duration::from_secs(5),
-				bootstrap: vec![],
-			},
-		)
-		.unwrap_or_else(|e| panic!("build pool for {spec}: {e}")),
-	)
-}
-
 #[tokio::main]
 async fn main() {
 	let transport = std::env::var("FOOT_TRANSPORT").unwrap_or_else(|_| "udp".into());
@@ -186,13 +55,14 @@ async fn main() {
 	let mut rss = rss_bytes();
 	mark("baseline", &mut rss);
 
-	let spec = match transport.as_str() {
-		"udp" => mock_udp(delay).await,
-		"tcp" => mock_tcp(delay).await,
-		other => {
-			eprintln!("unknown FOOT_TRANSPORT={other} (use: udp | tcp)");
-			return;
-		}
+	let certs = generate_certs();
+	bulwark_upstream::tlsconf::test_roots::add_trust_root(certs.ca_der.clone());
+	let Some(spec) = spawn_mock(&transport, delay, &certs).await else {
+		eprintln!(
+			"unknown FOOT_TRANSPORT={transport} (use: {})",
+			TRANSPORTS.join(" | ")
+		);
+		return;
 	};
 	mark("mock upstream up", &mut rss);
 
@@ -252,7 +122,7 @@ async fn main() {
 	println!(
 		"\n  Read the (Δ) on 'after first miss' as the per-upstream cost the\n  \
          {transport} transport allocates on first use, and the 'after idle' line\n  \
-         as how much of it stays resident at rest. Multiply by your upstream count."
+         as how much of it stays resident at rest. Both include the mock's side."
 	);
 	println!("\n== done ==");
 }
