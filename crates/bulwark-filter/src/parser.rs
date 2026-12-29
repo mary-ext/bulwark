@@ -136,7 +136,9 @@ pub fn parse_plain(line: &str) -> Option<(Form, &str)> {
 	let is_domain = is_dns_hostname(domain) && !last_label.bytes().all(|c| c.is_ascii_digit());
 	let is_lowercase = !domain.bytes().any(|c| c.is_ascii_uppercase());
 	let is_noise = form.is_exact() && HOSTS_NOISE.contains(&domain);
-	(is_domain && is_lowercase && !is_noise).then_some((form, domain))
+	// may be part of a longer label.
+	let is_partial = form == Form::Bare && (domain.starts_with('-') || domain.ends_with('-'));
+	(is_domain && is_lowercase && !is_noise && !is_partial).then_some((form, domain))
 }
 
 /// parse one line into zero or more rules.
@@ -332,6 +334,22 @@ fn make_signature(action: &Action, pattern: &str, mods: Option<&str>) -> String 
 	)
 }
 
+/// whether a pattern without wildcards is for part of a hostname, such as `||adservice.` or `-ads.net^`,
+/// rather than a whole one. a bare domain may end in a dot.
+fn is_partial(body: &str, anchors: Anchors) -> bool {
+	let is_hostname_part = body
+		.bytes()
+		.all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c));
+	let starts_inside = anchors.start == Start::Anywhere && body.starts_with(['.', '-']);
+	let ends_inside = !anchors.end
+		&& match body.as_bytes().last() {
+			Some(b'-') => true,
+			Some(b'.') => starts_inside || anchors.start != Start::Anywhere,
+			_ => false,
+		};
+	is_hostname_part && !body.trim_matches(['.', '-']).is_empty() && (starts_inside || ends_inside)
+}
+
 fn parse_pattern(p: &str) -> Result<Pattern, ParseError> {
 	if p.starts_with('/') && p.ends_with('/') && p.len() >= 2 {
 		let inner = &p[1..p.len() - 1];
@@ -368,9 +386,14 @@ fn parse_pattern(p: &str) -> Result<Pattern, ParseError> {
 		anchors.end = true;
 		s = rest;
 	}
-	let s = s.trim_end_matches('^'); // tolerate stray separators
+	let mut s = s.trim_end_matches('^'); // tolerate stray separators
+	if let Some(rest) = s.strip_prefix("://") {
+		// what precedes the hostname in a URL.
+		anchors.start = Start::Hostname;
+		s = rest;
+	}
 
-	if s.contains('*') || s.contains('^') {
+	if s.contains('*') || s.contains('^') || is_partial(s, anchors) {
 		return Ok(Pattern::Wildcard(Glob::new(
 			&s.to_ascii_lowercase(),
 			anchors,

@@ -216,7 +216,7 @@ fn random_engine(random: &mut Random) -> (FilterEngine, Vec<ModelRule>) {
 	for list_id in 1..=3 {
 		let mut text = String::new();
 		for _ in 0..random.below(rules_per_list) {
-			let rule = ModelRule {
+			let mut rule = ModelRule {
 				list_id,
 				domain: random.domain(),
 				template: if random.below(100) < special_percent {
@@ -225,6 +225,10 @@ fn random_engine(random: &mut Random) -> (FilterEngine, Vec<ModelRule>) {
 					random.pick(&PLAIN)
 				},
 			};
+			// on its own, it would be for part of a label.
+			if rule.raw().starts_with('-') {
+				rule.template = PLAIN[0];
+			}
 			let raw = rule.raw();
 			// `$badfilter` only exists in adblock syntax.
 			if raw.contains('|') && random.below(100) < special_percent / 3 {

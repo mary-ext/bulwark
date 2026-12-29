@@ -621,6 +621,50 @@ fn internationalized_rewrite_target() {
 }
 
 #[test]
+fn patterns_may_be_for_part_of_a_hostname() {
+	let blocked =
+		|rule: &str, name: &str| compile_one(rule).check(name, TYPE_A, &ci()).is_blocked();
+	for (rule, matching, others) in [
+		(
+			"||adservice.google.",
+			&["adservice.google.com", "x.adservice.google.co.id"][..],
+			&["myadservice.google.com", "adservice.google", "google.com"][..],
+		),
+		(
+			"||countly-",
+			&["countly-x.test", "a.countly-.test"],
+			&["my-countly-x.test"],
+		),
+		(
+			"-telemetry.live.test^",
+			&["eu-telemetry.live.test"],
+			&["telemetry.live.test", "eu-telemetry.live.test.org"],
+		),
+		(
+			".webhop.test^",
+			&["a.webhop.test"],
+			&["webhop.test", "awebhop.test"],
+		),
+		("-ads1.", &["x-ads1.test"], &["ads1.test", "x-ads12.test"]),
+		("-ad123-", &["x-ad123-y.test"], &["ad123.test"]),
+		("://exact.test^", &["exact.test"], &["a.exact.test"]),
+		// a whole domain, as in other lists.
+		("ads.test.", &["ads.test", "x.ads.test"], &["ads.test.org"]),
+		("||ads.test", &["ads.test", "x.ads.test"], &["ads.test.org"]),
+	] {
+		for name in matching {
+			assert!(blocked(rule, name), "{rule} should block {name}");
+		}
+		for name in others {
+			assert!(!blocked(rule, name), "{rule} should not block {name}");
+		}
+	}
+	for invalid in [".", "||.", "://", ".a/b^", "-é."] {
+		assert!(compile_one(invalid).is_empty(), "{invalid}");
+	}
+}
+
+#[test]
 fn never_panics_on_strange_lists() {
 	let parts = [
 		"||",
