@@ -385,13 +385,16 @@ async fn recovery_probe_brings_an_upstream_back() {
 	pool.resolve(&key("a.test")).await.unwrap();
 	assert!(!stat_for(&pool, &flaky).up);
 
+	tokio::time::sleep(Duration::from_secs(7)).await;
+	assert_eq!(flaky.received(), 1, "no probes on an idle network");
+	pool.resolve(&key("b.test")).await.unwrap();
 	let start = Instant::now();
 	while !stat_for(&pool, &flaky).up {
 		assert!(
-			start.elapsed() < Duration::from_secs(8),
-			"probed within the first delay"
+			start.elapsed() < Duration::from_secs(1),
+			"probed as soon as there is a query"
 		);
-		tokio::time::sleep(Duration::from_millis(50)).await;
+		tokio::time::sleep(Duration::from_millis(5)).await;
 	}
 	assert_eq!(
 		stat_for(&pool, &flaky).total_queries,
@@ -407,6 +410,7 @@ async fn recovery_stops_with_its_pool() {
 	let pool = pool_of(&[&silent, &good]);
 	pool.resolve(&key("a.test")).await.unwrap();
 	assert!(!stat_for(&pool, &silent).up);
+	pool.resolve(&key("b.test")).await.unwrap();
 	let before = silent.received();
 	drop(pool);
 	tokio::time::sleep(Duration::from_secs(7)).await;

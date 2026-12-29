@@ -16,6 +16,7 @@ use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::bootstrap::{Bootstrap, SharedBootstrap};
 use crate::connection::{PerQuery, Persistent};
@@ -161,6 +162,8 @@ struct Upstream {
 	transport: Box<dyn Transport>,
 	query_timeout: Duration,
 	health: Mutex<Health>,
+	/// changes whenever the pool is asked something.
+	activity: watch::Receiver<()>,
 }
 
 impl Upstream {
@@ -235,7 +238,11 @@ impl Upstream {
 			h.outages += 1;
 			h.outages
 		};
-		tokio::spawn(recover(Arc::downgrade(self), outage));
+		self.spawn_recovery(outage);
+	}
+
+	fn spawn_recovery(self: &Arc<Self>, outage: u64) {
+		tokio::spawn(recover(Arc::downgrade(self), outage, self.activity.clone()));
 	}
 
 	/// sends a query that every working resolver answers.
@@ -273,10 +280,15 @@ impl Upstream {
 	}
 }
 
-/// probes a down upstream with increasing delays, until `outage` is over or its pool is gone.
-async fn recover(upstream: Weak<Upstream>, outage: u64) {
+/// probes a down upstream with increasing delays, until `outage` is over or its pool is gone. pauses
+/// while the pool is not asked anything, as nobody needs the upstream then.
+async fn recover(upstream: Weak<Upstream>, outage: u64, mut activity: watch::Receiver<()>) {
 	for failures in 1.. {
+		activity.mark_unchanged();
 		tokio::time::sleep(jitter(retry_backoff(failures))).await;
+		if activity.changed().await.is_err() {
+			return;
+		}
 		let Some(upstream) = upstream.upgrade() else {
 			return;
 		};
@@ -358,6 +370,8 @@ pub struct UpstreamPool {
 	upstreams: Vec<Arc<Upstream>>,
 	inflight: Mutex<HashMap<QueryKey, ResolveFuture>>,
 	selector: Mutex<Selector>,
+	/// tells the upstreams about new queries.
+	activity: watch::Sender<()>,
 	bootstrap: SharedBootstrap,
 	/// how long after a query arrives further upstreams may be asked.
 	failover_period: Duration,
@@ -371,6 +385,7 @@ impl UpstreamPool {
 	/// returns an error if a spec is invalid.
 	pub fn build(entries: &[PoolEntry], settings: PoolSettings) -> Result<Self> {
 		let bootstrap: SharedBootstrap = Arc::new(Bootstrap::new(settings.bootstrap));
+		let activity = watch::Sender::new(());
 		let mut upstreams = Vec::new();
 		for entry in entries {
 			let spec = UpstreamSpec::parse(&entry.spec)?;
@@ -381,12 +396,14 @@ impl UpstreamPool {
 				spec,
 				query_timeout: settings.query_timeout,
 				health: Mutex::new(Health::default()),
+				activity: activity.subscribe(),
 			}));
 		}
 		Ok(Self {
 			upstreams,
 			inflight: Mutex::new(HashMap::new()),
 			selector: Mutex::new(Selector::default()),
+			activity,
 			bootstrap,
 			failover_period: settings.query_timeout * FAILOVER_BUDGET,
 		})
@@ -424,6 +441,7 @@ impl UpstreamPool {
 			if let Some(existing) = inflight.get(key) {
 				(existing.clone(), None)
 			} else {
+				self.activity.send_replace(());
 				let deadline = Instant::now() + self.failover_period;
 				let flight = resolve_staggered(self.next_order(), key.clone(), deadline)
 					.boxed()
@@ -453,7 +471,7 @@ impl UpstreamPool {
 			let outage = health.down.then_some(health.outages);
 			*up.health.lock() = health;
 			if let Some(outage) = outage {
-				tokio::spawn(recover(Arc::downgrade(up), outage));
+				up.spawn_recovery(outage);
 			}
 		}
 	}
