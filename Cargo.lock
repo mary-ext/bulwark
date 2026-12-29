@@ -255,6 +255,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "parking_lot",
+ "percent-encoding",
  "quinn",
  "rand",
  "rcgen",
@@ -267,7 +268,6 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
- "url",
  "utoipa",
 ]
 
@@ -307,7 +307,6 @@ name = "bulwark-filter"
 version = "0.1.0"
 dependencies = [
  "bulwark-wire",
- "idna",
  "ipnet",
  "regex",
  "serde",
@@ -2082,7 +2081,6 @@ dependencies = [
  "form_urlencoded",
  "idna",
  "percent-encoding",
- "serde",
 ]
 
 [[package]]

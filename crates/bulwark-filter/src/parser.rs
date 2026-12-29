@@ -2,6 +2,7 @@
 
 use std::net::IpAddr;
 
+use bulwark_wire::punycode::to_ascii;
 use bulwark_wire::text::parse_rtype;
 use regex::RegexBuilder;
 
@@ -74,8 +75,8 @@ fn norm_domain(d: &str) -> String {
 /// normalizes the target of a rewrite, which may be internationalized.
 fn norm_target(d: &str) -> Result<String, ParseError> {
 	let domain = norm_domain(d);
-	idna::domain_to_ascii(&domain)
-		.map_err(|_| ParseError::Invalid(format!("bad domain in dnsrewrite: {domain}")))
+	to_ascii(&domain)
+		.ok_or_else(|| ParseError::Invalid(format!("bad domain in dnsrewrite: {domain}")))
 }
 
 /// canonicalizes bare or bracketed IP literals.

@@ -61,7 +61,6 @@ http-body-util = "0.1"
 http = "1"
 h3 = "0.0.9"
 h3-quinn = "0.0.12"
-url = "2"
 
 # serialization / config
 serde = { version = "1", features = ["derive"] }
@@ -78,10 +77,11 @@ arc-swap = "1"
 regex = "1"
 bytes = "1"
 rand = "0.10"
-idna = "1"
 ipnet = { version = "2", features = ["serde"] }
 argon2 = "0.6"
 base64 = "0.23"
+percent-encoding = "2"
+tempfile = "3"
 # stateless session signing, with what rustls uses.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 

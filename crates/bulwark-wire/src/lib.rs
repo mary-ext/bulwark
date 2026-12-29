@@ -8,6 +8,7 @@
 
 pub mod message;
 pub mod name;
+pub mod punycode;
 pub mod query;
 pub mod response;
 pub mod text;
