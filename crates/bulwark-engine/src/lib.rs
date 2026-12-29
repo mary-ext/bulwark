@@ -27,7 +27,7 @@ use hickory_proto::rr::rdata::svcb::{SvcParamValue, SVCB};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 
 use crate::block::{block_response, error_response, rewrite_response, Rewritten};
-use crate::cache::{CachedResponse, DnsCache, InsertedWire, Outcome, ResponseVerdict};
+use crate::cache::{CachedResponse, DnsCache, InsertedWire};
 use crate::clients::{ClientMatcher, ResolvedClient};
 use crate::querylog::{QueryAction, QueryLog, QueryLogEntry};
 use crate::stats::Stats;
@@ -52,13 +52,6 @@ pub struct EngineState {
 	pub block_v6: Ipv6Addr,
 	/// TTL of synthesized answers, in seconds.
 	pub blocked_ttl: u32,
-}
-
-impl EngineState {
-	/// whether response-filter verdicts are the same for every client and so can be cached.
-	fn memoizes_verdicts(&self) -> bool {
-		self.filtering_enabled && !self.filter.has_client_dependent_rules()
-	}
 }
 
 /// the DNS engine.
@@ -380,18 +373,8 @@ impl Engine {
 			checking_disabled,
 		};
 		if let Some(hit) = self.cache.get(&key, id) {
-			// raw cached answers require a trusted or recomputed filter verdict.
-			let filtering = state.filtering_enabled && client.filtering_enabled;
-			let block_info: Option<MatchInfo> = if filtering {
-				let client_dependent = state.filter.has_client_dependent_rules();
-				let live_gen = state.filter.content_hash();
-				match &hit.verdict {
-					Some(v) if !client_dependent && v.generation == live_gen => match &v.outcome {
-						Outcome::Clean => None,
-						Outcome::Block(info) => Some(info.clone()),
-					},
-					_ => filter_answers(&state.filter, &client, &cached_answers(&hit.response)),
-				}
+			let block_info = if state.filtering_enabled && client.filtering_enabled {
+				filter_answers(&state.filter, &client, &cached_answers(&hit.response))
 			} else {
 				None
 			};
@@ -442,9 +425,6 @@ impl Engine {
 
 				// cache raw answers; synthetic blocks depend on current client settings.
 				let client_filtered = state.filtering_enabled && client.filtering_enabled;
-				let memoize = state.memoizes_verdicts();
-				let generation = state.filter.content_hash();
-
 				let this_block = if client_filtered {
 					filter_answers(&state.filter, &client, &resolved.message.answers)
 				} else {
@@ -452,13 +432,7 @@ impl Engine {
 				};
 
 				if let Some(info) = this_block {
-					if memoize {
-						let verdict = ResponseVerdict::block(info.clone(), generation);
-						self.cache
-							.insert_with_verdict(key, &resolved.message, verdict);
-					} else {
-						self.cache.insert(key, &resolved.message);
-					}
+					self.cache.insert(key, &resolved.message);
 					let resp = block_response(
 						&query,
 						state.blocking_mode,
@@ -473,19 +447,7 @@ impl Engine {
 					return self.finalize(resp, action, log, start);
 				}
 
-				let verdict = if memoize {
-					Some(if client_filtered {
-						ResponseVerdict::clean(generation)
-					} else {
-						match filter_answers(&state.filter, &client, &resolved.message.answers) {
-							Some(info) => ResponseVerdict::block(info, generation),
-							None => ResponseVerdict::clean(generation),
-						}
-					})
-				} else {
-					None
-				};
-				let served = self.cache.insert_returning(key, &resolved.message, verdict);
+				let served = self.cache.insert(key, &resolved.message);
 				let action = QueryAction::Forwarded {
 					upstream: resolved.upstream,
 				};
@@ -508,39 +470,19 @@ impl Engine {
 
 	/// refreshes a stale entry in the background.
 	fn spawn_refresh(&self, state: &EngineState, lazy: Lazy, key: QueryKey) {
-		let memoize = state.memoizes_verdicts();
 		let cache = self.cache.clone();
 		let pool = state.pool.clone();
-		let filter = state.filter.clone();
-		let generation = state.filter.content_hash();
 		cache.note_refresh_started();
 		tokio::spawn(async move {
 			let Some(query) = lazy.into_message() else {
 				cache.note_refresh_failed();
 				return;
 			};
-			let resolved = match pool.resolve(&query).await {
-				Ok(resolved) => resolved,
-				Err(_) => {
-					cache.note_refresh_failed();
-					return;
+			match pool.resolve(&query).await {
+				Ok(resolved) => {
+					cache.insert(key, &resolved.message);
 				}
-			};
-			if memoize {
-				let placeholder = ResolvedClient {
-					ip: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-					name: None,
-					tags: Arc::from(Vec::new()),
-					filtering_enabled: true,
-				};
-				let verdict = match filter_answers(&filter, &placeholder, &resolved.message.answers)
-				{
-					Some(info) => ResponseVerdict::block(info, generation),
-					None => ResponseVerdict::clean(generation),
-				};
-				cache.insert_with_verdict(key, &resolved.message, verdict);
-			} else {
-				cache.insert(key, &resolved.message);
+				Err(_) => cache.note_refresh_failed(),
 			}
 		});
 	}

@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bulwark_filter::engine::MatchInfo;
 use bulwark_upstream::transport::QueryKey;
 use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
 use lru::LruCache;
@@ -38,49 +37,11 @@ enum Stored {
 	Message(Arc<Message>),
 }
 
-/// response-filter verdict keyed to a filter generation.
-#[derive(Clone)]
-pub struct ResponseVerdict {
-	/// filter [`content_hash`](bulwark_filter::engine::FilterEngine::content_hash).
-	pub generation: u64,
-	/// what the filter decided.
-	pub outcome: Outcome,
-}
-
-/// whether a cached answer is blocked by the response-side filter.
-#[derive(Clone)]
-pub enum Outcome {
-	/// the answer is not blocked.
-	Clean,
-	/// the answer is blocked; carries the matching rule for logging/attribution.
-	Block(MatchInfo),
-}
-
-impl ResponseVerdict {
-	/// creates a verdict that lets the answer through.
-	pub fn clean(generation: u64) -> Self {
-		Self {
-			generation,
-			outcome: Outcome::Clean,
-		}
-	}
-
-	/// creates a verdict that blocks the answer.
-	pub fn block(info: MatchInfo, generation: u64) -> Self {
-		Self {
-			generation,
-			outcome: Outcome::Block(info),
-		}
-	}
-}
-
 struct Entry {
 	stored: Stored,
 	stored_at: Instant,
 	/// effective (clamped) TTL in seconds.
 	ttl: u32,
-	/// `None` forces response filtering on the next hit.
-	verdict: Option<ResponseVerdict>,
 }
 
 impl Entry {
@@ -148,8 +109,6 @@ pub struct CacheHit {
 	pub response: CachedResponse,
 	/// whether the entry is within its TTL.
 	pub freshness: HitFreshness,
-	/// cached response-filter verdict, if reusable.
-	pub verdict: Option<ResponseVerdict>,
 }
 
 fn summarize(rec: &hickory_proto::rr::Record) -> String {
@@ -402,7 +361,7 @@ impl DnsCache {
 		}
 
 		// clone shared state before patching bytes outside the shard lock.
-		let (stored, ttl, freshness, verdict) = {
+		let (stored, ttl, freshness) = {
 			let mut map = self.shard(key).lock();
 			let Some(entry) = map.get(key) else {
 				self.misses.fetch_add(1, Ordering::Relaxed);
@@ -412,20 +371,14 @@ impl DnsCache {
 			let age = entry.age_secs();
 			let entry_ttl = entry.ttl;
 			let stored = entry.stored.clone();
-			let verdict = entry.verdict.clone();
 
 			if age < entry_ttl {
-				(
-					stored,
-					(entry_ttl - age).max(1),
-					HitFreshness::Fresh,
-					verdict,
-				)
+				(stored, (entry_ttl - age).max(1), HitFreshness::Fresh)
 			} else {
 				let stale_max_age = self.cfg.stale_max_age.load(Ordering::Relaxed);
 				if age.saturating_sub(entry_ttl) < stale_max_age {
 					self.stale_hits.fetch_add(1, Ordering::Relaxed);
-					(stored, STALE_SERVE_TTL, HitFreshness::Stale, verdict)
+					(stored, STALE_SERVE_TTL, HitFreshness::Stale)
 				} else {
 					map.pop(key);
 					self.misses.fetch_add(1, Ordering::Relaxed);
@@ -459,27 +412,11 @@ impl DnsCache {
 		Some(CacheHit {
 			response,
 			freshness,
-			verdict,
 		})
 	}
 
-	/// inserts a raw response without a cached filter verdict.
-	pub fn insert(&self, key: QueryKey, message: &Message) {
-		self.insert_returning(key, message, None);
-	}
-
-	/// inserts a raw response and client-independent filter verdict.
-	pub fn insert_with_verdict(&self, key: QueryKey, message: &Message, verdict: ResponseVerdict) {
-		self.insert_returning(key, message, Some(verdict));
-	}
-
 	/// inserts a response and returns its encoded wire form when available.
-	pub fn insert_returning(
-		&self,
-		key: QueryKey,
-		message: &Message,
-		verdict: Option<ResponseVerdict>,
-	) -> Option<InsertedWire> {
+	pub fn insert(&self, key: QueryKey, message: &Message) -> Option<InsertedWire> {
 		if !self.is_enabled() {
 			return None;
 		}
@@ -519,7 +456,6 @@ impl DnsCache {
 			stored,
 			stored_at: Instant::now(),
 			ttl,
-			verdict,
 		};
 		self.shard(&key).lock().put(key, entry);
 		served
@@ -634,8 +570,6 @@ impl DnsCache {
 				stored: parsed.stored,
 				stored_at,
 				ttl: parsed.ttl,
-				// filter generations do not survive restarts.
-				verdict: None,
 			};
 			self.shard(&parsed.key).lock().put(parsed.key, entry);
 			restored += 1;
