@@ -46,7 +46,6 @@ futures = "0.3"
 
 # web
 axum = { version = "0.8", features = ["macros"] }
-tower-http = { version = "0.7", features = ["fs", "trace", "compression-gzip", "cors"] }
 rust-embed = { version = "8", features = ["mime-guess"] }
 utoipa = { version = "6", features = ["axum_extras"] }
 
@@ -78,7 +77,6 @@ bytes = "1"
 ahash = "0.8"
 hashbrown = { version = "0.17", default-features = false }
 rand = "0.10"
-time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 idna = "1"
 ipnet = { version = "2", features = ["serde"] }
 argon2 = "0.6"

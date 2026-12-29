@@ -12,7 +12,6 @@ use anyhow::Context;
 use bulwark::app::{self, AppState, Paths};
 use bulwark::{api, assets, auth, persist, store};
 use bulwark_config::Config;
-use tower_http::trace::TraceLayer;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 #[tokio::main]
@@ -95,9 +94,7 @@ async fn main() -> anyhow::Result<()> {
 	}
 
 	let http_bind = config.read().await.server.http_bind;
-	let appy = api::router(state.clone())
-		.merge(assets::router())
-		.layer(TraceLayer::new_for_http());
+	let app = api::router(state.clone()).merge(assets::router());
 
 	let listener = tokio::net::TcpListener::bind(http_bind)
 		.await
@@ -107,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
 	let shutdown_engine = engine.clone();
 	let shutdown_paths = paths.clone();
 	let shutdown_cfg = config.clone();
-	axum::serve(listener, appy.into_make_service())
+	axum::serve(listener, app.into_make_service())
 		.with_graceful_shutdown(async move {
 			shutdown_signal().await;
 			tracing::info!("shutting down; persisting query log, stats + cache");
