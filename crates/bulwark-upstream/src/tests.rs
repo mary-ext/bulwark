@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bulwark_wire::consts::{RCODE_NOERROR, RCODE_REFUSED, RCODE_SERVFAIL, TYPE_A, TYPE_AAAA};
-use bulwark_wire::message::Message;
 use bulwark_wire::query::QueryKey;
 use hickory_proto::op::{Message as Reference, MessageType, ResponseCode};
 use hickory_proto::rr::rdata::A;
@@ -167,7 +166,7 @@ async fn resolves_and_normalizes() {
 
 	let resolved = pool.resolve(&key("example.com")).await.unwrap();
 
-	let message = Message::parse(&resolved.response).unwrap();
+	let message = resolved.response.message();
 	assert_eq!(message.question(), key("example.com").question());
 	assert_eq!(message.answers().next().unwrap().data, [1, 2, 3, 4]);
 	assert_eq!(*resolved.upstream, *mock.spec());
@@ -316,7 +315,7 @@ async fn returns_the_error_response_if_nothing_better_comes() {
 	let refused = spawn_mock(Behaviour::Code(ResponseCode::Refused)).await;
 	let pool = pool_of(&[&servfail, &refused]);
 	let resolved = pool.resolve(&key("a.test")).await.unwrap();
-	let rcode = Message::parse(&resolved.response).unwrap().rcode();
+	let rcode = resolved.response.message().rcode();
 	assert!([RCODE_SERVFAIL, RCODE_REFUSED].contains(&rcode));
 	assert_ne!(rcode, RCODE_NOERROR);
 }
@@ -354,13 +353,7 @@ async fn retries_without_edns_after_formerr() {
 	let old = spawn_mock(Behaviour::RejectEdns).await;
 	let pool = pool_of(&[&old]);
 	let resolved = pool.resolve(&key("a.test")).await.unwrap();
-	assert_eq!(
-		Message::parse(&resolved.response)
-			.unwrap()
-			.answers()
-			.count(),
-		1
-	);
+	assert_eq!(resolved.response.message().answers().count(), 1);
 }
 
 #[tokio::test]
@@ -448,13 +441,7 @@ async fn truncated_udp_response_is_fetched_over_tcp() {
 	});
 	let pool = pool_of(&[&mock]);
 	let resolved = pool.resolve(&key("big.test")).await.unwrap();
-	assert_eq!(
-		Message::parse(&resolved.response)
-			.unwrap()
-			.answers()
-			.count(),
-		1
-	);
+	assert_eq!(resolved.response.message().answers().count(), 1);
 }
 
 async fn live_resolve(spec: &str) {
@@ -468,7 +455,7 @@ async fn live_resolve(spec: &str) {
 			.resolve(&key(name))
 			.await
 			.unwrap_or_else(|e| panic!("{spec} failed: {e}"));
-		let message = Message::parse(&resolved.response).unwrap();
+		let message = resolved.response.message();
 		assert!(message.answers().any(|r| r.rtype == TYPE_A), "{spec}");
 		println!("{spec}: {:.1} ms", resolved.rtt_ms);
 	}

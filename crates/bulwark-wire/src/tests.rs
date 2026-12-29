@@ -11,7 +11,7 @@ use crate::consts::{
 };
 use crate::message::Message;
 use crate::query::{KeyFlags, Query, QueryKey, Rejection, ReplyTransport};
-use crate::response::{answers, cache_ttl, normalize, Synthesized};
+use crate::response::{answers, cache_ttl, normalize, Response, Synthesized};
 
 fn name(text: &str) -> Name {
 	Name::from_ascii(text).unwrap()
@@ -150,7 +150,7 @@ fn upstream_query_matches_reference() {
 fn normalizing_strips_edns_and_keeps_answers() {
 	let wire = upstream_response("www.Example.com.", 2);
 	let normalized = normalize(&wire, &key("www.example.com")).unwrap();
-	let m = decode(&normalized);
+	let m = decode(normalized.bytes());
 	assert!(m.edns.is_none());
 	assert_eq!(m.answers, decode(&wire).answers);
 	assert!(normalize(&wire, &key("other.example.com")).is_none());
@@ -164,7 +164,7 @@ fn normalizing_fills_in_a_missing_question() {
 	let refused = refused.to_vec().unwrap();
 	let k = key("a.test");
 	assert!(answers(&k.to_query(), &refused));
-	let m = decode(&normalize(&refused, &k).unwrap());
+	let m = decode(normalize(&refused, &k).unwrap().bytes());
 	assert_eq!(m.queries.len(), 1);
 	assert_eq!(u16::from(m.metadata.response_code), 5);
 }
@@ -260,7 +260,7 @@ fn synthesized_records_match_reference() {
 		.answer(TYPE_A, 9, &[192, 0, 2, 1])
 		.answer_from(&owner, TYPE_A, 9, &[192, 0, 2, 2])
 		.finish();
-	let m = decode(&wire);
+	let m = decode(wire.bytes());
 	assert_eq!(m.answers.len(), 2);
 	assert_eq!(m.answers[0].name, name("a.test."));
 	assert_eq!(m.answers[1].name, Name::from_str("alias.test.").unwrap());
@@ -269,7 +269,7 @@ fn synthesized_records_match_reference() {
 	let oversized = Synthesized::new(&key("a.test"), RCODE_NOERROR)
 		.answer(TYPE_TXT, 9, &vec![0; 70_000])
 		.finish();
-	assert!(decode(&oversized).answers.is_empty());
+	assert!(decode(oversized.bytes()).answers.is_empty());
 }
 
 #[test]
@@ -332,6 +332,8 @@ fn never_panics_on_corrupt_input() {
 		}
 		corrupt.truncate(next() % (corrupt.len() * 2));
 		if let Some(stored) = normalize(&corrupt, &k) {
+			let restored = Response::from_bytes(stored.bytes());
+			assert_eq!(restored.as_ref(), Some(&stored), "is well-formed");
 			let q = Query::parse(&valid).unwrap();
 			let reply = q.reply(&stored, Some(1), ReplyTransport::Udp).unwrap();
 			let reply = Message::parse(&reply).unwrap();

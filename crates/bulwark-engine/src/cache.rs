@@ -1,11 +1,9 @@
 //! TTL-aware DNS response cache with optional serve-stale.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bulwark_wire::message::Message;
 use bulwark_wire::query::{KeyFlags, QueryKey};
-use bulwark_wire::response::cache_ttl;
+use bulwark_wire::response::{cache_ttl, Response};
 use lru::LruCache;
 use parking_lot::Mutex;
 
@@ -15,7 +13,7 @@ const STALE_SERVE_TTL: u32 = 1;
 // #region entries
 
 struct Entry {
-	response: Arc<[u8]>,
+	response: Response,
 	stored_at: Instant,
 	/// effective (clamped) TTL in seconds.
 	ttl: u32,
@@ -41,7 +39,7 @@ pub enum HitFreshness {
 #[derive(Debug, Clone)]
 pub struct CacheHit {
 	/// the response as it was inserted.
-	pub response: Arc<[u8]>,
+	pub response: Response,
 	/// remaining TTL in seconds, to be applied to every record.
 	pub ttl: u32,
 	/// whether the entry is within its TTL.
@@ -120,7 +118,7 @@ struct State {
 	counters: CacheCounters,
 }
 
-/// TTL-aware DNS cache. responses are kept in [normalized](bulwark_wire::response::normalize) form.
+/// TTL-aware DNS cache.
 pub struct DnsCache {
 	// one lock serves millions of lookups per second, far beyond any home network.
 	state: Mutex<State>,
@@ -220,8 +218,8 @@ impl DnsCache {
 	}
 
 	/// stores a response, unless it must not be cached.
-	pub fn insert(&self, key: QueryKey, response: Arc<[u8]>) {
-		let Some(ttl) = Message::parse(&response).and_then(|m| cache_ttl(&m)) else {
+	pub fn insert(&self, key: QueryKey, response: Response) {
+		let Some(ttl) = cache_ttl(&response.message()) else {
 			return;
 		};
 		let mut state = self.state.lock();
@@ -295,7 +293,7 @@ impl DnsCache {
 		for (key, entry) in state.entries.iter().rev() {
 			let age = entry.age_secs();
 			let is_dead = age >= entry.ttl.saturating_add(state.settings.stale_max_age);
-			let Some(len) = u16::try_from(entry.response.len())
+			let Some(len) = u16::try_from(entry.response.bytes().len())
 				.ok()
 				.filter(|_| !is_dead)
 			else {
@@ -312,7 +310,7 @@ impl DnsCache {
 			out.extend(age.to_le_bytes());
 			out.extend(entry.ttl.to_le_bytes());
 			out.extend(len.to_le_bytes());
-			out.extend_from_slice(&entry.response);
+			out.extend_from_slice(entry.response.bytes());
 		}
 		out
 	}
@@ -335,9 +333,7 @@ impl DnsCache {
 		let mut restored = 0;
 		while let Some((record, rest)) = read_record(data) {
 			data = rest;
-			let Some(message) =
-				Message::parse(record.response).filter(|m| !m.question().is_empty())
-			else {
+			let Some(response) = Response::from_bytes(record.response) else {
 				break;
 			};
 			let age = u64::from(record.age) + elapsed;
@@ -350,14 +346,13 @@ impl DnsCache {
 				dnssec_ok: record.flags & FLAG_DNSSEC_OK != 0,
 				checking_disabled: record.flags & FLAG_CHECKING_DISABLED != 0,
 			};
+			let key = QueryKey::new(response.message().question(), flags);
 			let entry = Entry {
-				response: record.response.into(),
+				response,
 				stored_at,
 				ttl: record.ttl,
 			};
-			state
-				.entries
-				.put(QueryKey::new(message.question(), flags), entry);
+			state.entries.put(key, entry);
 			restored += 1;
 		}
 		restored
@@ -377,11 +372,10 @@ mod tests {
 		QueryKey::for_name(name, TYPE_A).unwrap()
 	}
 
-	fn answer(name: &str, ttl: u32) -> Arc<[u8]> {
+	fn answer(name: &str, ttl: u32) -> Response {
 		Synthesized::new(&key(name), RCODE_NOERROR)
 			.answer(TYPE_A, ttl, &[1, 2, 3, 4])
 			.finish()
-			.into()
 	}
 
 	fn cache_with(settings: CacheSettings) -> DnsCache {
@@ -433,7 +427,7 @@ mod tests {
 	#[test]
 	fn caches_only_what_it_may() {
 		let cache = cache_with(CacheSettings::default());
-		let empty = |rcode| Arc::from(Synthesized::new(&key("a.com"), rcode).finish());
+		let empty = |rcode| Synthesized::new(&key("a.com"), rcode).finish();
 		cache.insert(key("a.com"), empty(RCODE_SERVFAIL));
 		cache.insert(key("a.com"), answer("a.com", 0));
 		assert!(cache.get(&key("a.com")).is_none());

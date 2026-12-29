@@ -312,7 +312,10 @@ mod tests {
 
 	/// an answer to `name` with the transaction id of `query`.
 	fn answer(query: &[u8], name: &str) -> Vec<u8> {
-		let mut response = Synthesized::new(&key(name), RCODE_NOERROR).finish();
+		let mut response = Synthesized::new(&key(name), RCODE_NOERROR)
+			.finish()
+			.bytes()
+			.to_vec();
 		response[..2].copy_from_slice(&query[..2]);
 		response
 	}

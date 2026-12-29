@@ -9,10 +9,9 @@ use bulwark_wire::consts::{
 	RCODE_NOERROR, RCODE_NXDOMAIN, RCODE_REFUSED, RCODE_SERVFAIL, TYPE_A, TYPE_AAAA, TYPE_CNAME,
 	TYPE_MX, TYPE_PTR, TYPE_SOA, TYPE_TXT,
 };
-use bulwark_wire::message::Message;
 use bulwark_wire::name;
 use bulwark_wire::query::QueryKey;
-use bulwark_wire::response::Synthesized;
+use bulwark_wire::response::{Response, Synthesized};
 
 /// how blocked queries are answered.
 #[derive(Debug, Clone, Copy)]
@@ -28,7 +27,7 @@ pub struct BlockSettings {
 }
 
 /// answers an address query with the address of the matching family, and others with no data.
-fn address_response(key: &QueryKey, ttl: u32, v4: Ipv4Addr, v6: Ipv6Addr) -> Vec<u8> {
+fn address_response(key: &QueryKey, ttl: u32, v4: Ipv4Addr, v6: Ipv6Addr) -> Response {
 	let response = Synthesized::new(key, RCODE_NOERROR);
 	let response = match key.rtype() {
 		TYPE_A => response.answer(TYPE_A, ttl, &v4.octets()),
@@ -39,7 +38,7 @@ fn address_response(key: &QueryKey, ttl: u32, v4: Ipv4Addr, v6: Ipv6Addr) -> Vec
 }
 
 /// answers without records, but with an SOA so that clients cache the answer (RFC 2308).
-fn negative_response(key: &QueryKey, rcode: u8, ttl: u32) -> Vec<u8> {
+fn negative_response(key: &QueryKey, rcode: u8, ttl: u32) -> Response {
 	static NAMES: LazyLock<Vec<u8>> = LazyLock::new(|| {
 		[
 			"fake-for-negative-caching.bulwark.invalid",
@@ -61,7 +60,7 @@ fn negative_response(key: &QueryKey, rcode: u8, ttl: u32) -> Vec<u8> {
 }
 
 /// synthesize a blocked response per the configured [`BlockingMode`].
-pub fn block_response(key: &QueryKey, settings: &BlockSettings) -> Vec<u8> {
+pub fn block_response(key: &QueryKey, settings: &BlockSettings) -> Response {
 	let BlockSettings { mode, v4, v6, ttl } = *settings;
 	match mode {
 		BlockingMode::NxDomain => negative_response(key, RCODE_NXDOMAIN, ttl),
@@ -92,7 +91,7 @@ fn txt_data(text: &str) -> Vec<u8> {
 /// result of rewrite synthesis.
 pub enum Rewritten {
 	/// the response is complete.
-	Done(Vec<u8>),
+	Done(Response),
 	/// the response holds a CNAME, to be followed by the target's addresses.
 	ResolveCname {
 		/// response so far.
@@ -148,23 +147,28 @@ pub fn rewrite_response(key: &QueryKey, data: &RewriteData, ttl: u32) -> Rewritt
 }
 
 /// appends the addresses in `resolved`, and the aliases leading to them. `ttl` replaces their TTLs.
-pub fn append_addresses(response: Synthesized, resolved: &[u8], ttl: Option<u32>) -> Synthesized {
-	let Some(message) = Message::parse(resolved) else {
-		return response;
-	};
-	message.answers().fold(response, |response, record| {
-		let data = match record.rtype {
-			TYPE_A | TYPE_AAAA => Some(record.data.to_vec()),
-			TYPE_CNAME => name::expand(resolved, record.data_offset),
-			_ => None,
-		};
-		match (name::expand(resolved, record.start), data) {
-			(Some(owner), Some(data)) => {
-				response.answer_from(&owner, record.rtype, ttl.unwrap_or(record.ttl), &data)
+pub fn append_addresses(
+	response: Synthesized,
+	resolved: &Response,
+	ttl: Option<u32>,
+) -> Synthesized {
+	let bytes = resolved.bytes();
+	resolved
+		.message()
+		.answers()
+		.fold(response, |response, record| {
+			let data = match record.rtype {
+				TYPE_A | TYPE_AAAA => Some(record.data.to_vec()),
+				TYPE_CNAME => name::expand(bytes, record.data_offset),
+				_ => None,
+			};
+			match (name::expand(bytes, record.start), data) {
+				(Some(owner), Some(data)) => {
+					response.answer_from(&owner, record.rtype, ttl.unwrap_or(record.ttl), &data)
+				}
+				_ => response,
 			}
-			_ => response,
-		}
-	})
+		})
 }
 
 #[cfg(test)]
@@ -186,12 +190,12 @@ mod tests {
 			v6: Ipv6Addr::LOCALHOST,
 			ttl: 42,
 		};
-		Reference::from_vec(&block_response(&key(rtype), &settings)).unwrap()
+		Reference::from_vec(block_response(&key(rtype), &settings).bytes()).unwrap()
 	}
 
 	fn rewrite(rtype: u16, data: RewriteData) -> Reference {
 		match rewrite_response(&key(rtype), &data, 30) {
-			Rewritten::Done(response) => Reference::from_vec(&response).unwrap(),
+			Rewritten::Done(response) => Reference::from_vec(response.bytes()).unwrap(),
 			Rewritten::ResolveCname { .. } => panic!("expected a complete response"),
 		}
 	}
@@ -268,7 +272,7 @@ mod tests {
 			.answer(TYPE_A, 60, &[1, 2, 3, 4])
 			.finish();
 		let response = append_addresses(response, &resolved, Some(7)).finish();
-		let r = Reference::from_vec(&response).unwrap();
+		let r = Reference::from_vec(response.bytes()).unwrap();
 		assert_eq!(r.answers.len(), 2);
 		assert_eq!(r.answers[1].name.to_ascii(), "target.example.net.");
 		assert_eq!(r.answers[1].ttl, 7);

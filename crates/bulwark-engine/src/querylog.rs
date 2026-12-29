@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
+use bulwark_wire::response::Response;
 use hickory_proto::op::{Message, ResponseCode};
 use hickory_proto::rr::RecordType;
 use serde::{Deserialize, Serialize};
@@ -142,9 +143,9 @@ pub fn rtype_label(rtype: u16) -> Cow<'static, str> {
 	label.into()
 }
 
-/// describes each answer in an encoded response, such as `A 1.2.3.4`.
-pub fn summarize_answers(response: &[u8]) -> Vec<String> {
-	let answers = Message::from_vec(response).map(|m| m.answers);
+/// describes each answer in a response, such as `A 1.2.3.4`.
+pub fn summarize_answers(response: &Response) -> Vec<String> {
+	let answers = Message::from_vec(response.bytes()).map(|m| m.answers);
 	answers
 		.unwrap_or_default()
 		.iter()

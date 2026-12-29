@@ -5,6 +5,7 @@ use crate::consts::{
 };
 use crate::message::Message;
 use crate::name;
+use crate::response::Response;
 
 /// UDP payload size offered to clients and upstreams, which avoids IP fragmentation.
 pub const UDP_PAYLOAD: u16 = 1232;
@@ -203,15 +204,15 @@ impl<'a> Query<'a> {
 		name::to_text(self.message.question(), 0).unwrap_or_default()
 	}
 
-	/// turns a [normalized](crate::response::normalize) or synthesized response to this query's key
-	/// into a reply for the client. `ttl` replaces the TTL of every record.
+	/// turns a response to this query's key into a reply for the client. `ttl` replaces the TTL of every
+	/// record. returns `None` if the response is to another key.
 	pub fn reply(
 		&self,
-		response: &[u8],
+		response: &Response,
 		ttl: Option<u32>,
 		transport: ReplyTransport,
 	) -> Option<Vec<u8>> {
-		let stored = Message::parse(response)?;
+		let stored = response.message();
 		let query = self.message.bytes();
 		let question = self.message.question();
 		let question_end = HEADER_LEN + question.len();
@@ -219,8 +220,8 @@ impl<'a> Query<'a> {
 			return None;
 		}
 
-		let mut reply = Vec::with_capacity(response.len() + OPT_LEN);
-		reply.extend_from_slice(response);
+		let mut reply = Vec::with_capacity(response.bytes().len() + OPT_LEN);
+		reply.extend_from_slice(response.bytes());
 		reply[..2].copy_from_slice(&query[..2]);
 		reply[2] = (reply[2] & !RD) | (query[2] & RD);
 		// AD is only for clients that show they understand it (RFC 6840).

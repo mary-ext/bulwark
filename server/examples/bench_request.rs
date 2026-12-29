@@ -41,7 +41,9 @@ async fn mock_upstream() -> SocketAddr {
 			let mut response = Synthesized::new(&key, RCODE_NOERROR)
 				.answer(TYPE_A, 300, &[192, 0, 2, 1])
 				.answer(TYPE_A, 300, &[192, 0, 2, 2])
-				.finish();
+				.finish()
+				.bytes()
+				.to_vec();
 			response[..2].copy_from_slice(&buf[..2]);
 			let _ = sock.send_to(&response, peer).await;
 		}

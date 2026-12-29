@@ -116,6 +116,11 @@ impl<'a> Message<'a> {
 		(records == message.record_counts().iter().sum()).then_some(message)
 	}
 
+	/// views a message that is known to be well-formed.
+	pub(crate) fn from_valid(buf: &'a [u8], question_end: usize) -> Self {
+		Self { buf, question_end }
+	}
+
 	/// the encoded message.
 	pub fn bytes(&self) -> &'a [u8] {
 		self.buf

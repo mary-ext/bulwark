@@ -163,7 +163,10 @@ mod tests {
 		let mut responses = Vec::new();
 		for name in names {
 			let query = read_message(&mut server).await.unwrap();
-			let mut response = Synthesized::new(&key(name), RCODE_NOERROR).finish();
+			let mut response = Synthesized::new(&key(name), RCODE_NOERROR)
+				.finish()
+				.bytes()
+				.to_vec();
 			response[..2].copy_from_slice(&query[..2]);
 			responses.push(response);
 		}

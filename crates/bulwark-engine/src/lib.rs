@@ -18,10 +18,9 @@ use bulwark_filter::engine::{FilterEngine, MatchInfo, Verdict};
 use bulwark_filter::rule::{ClientInfo, RewriteData};
 use bulwark_upstream::pool::UpstreamPool;
 use bulwark_wire::consts::{RCODE_SERVFAIL, TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB};
-use bulwark_wire::message::Message;
 use bulwark_wire::name;
 use bulwark_wire::query::{Query, QueryKey, Rejection, ReplyTransport};
-use bulwark_wire::response::Synthesized;
+use bulwark_wire::response::{Response, Synthesized};
 
 use crate::block::{append_addresses, block_response, rewrite_response, BlockSettings, Rewritten};
 use crate::cache::{DnsCache, HitFreshness};
@@ -62,7 +61,7 @@ pub struct Engine {
 /// the outcome of a query.
 struct Answer {
 	/// response to the query's key, in the form that is cached.
-	response: Arc<[u8]>,
+	response: Response,
 	/// replaces the TTL of every record, if set.
 	ttl: Option<u32>,
 	action: QueryAction,
@@ -74,9 +73,9 @@ struct Answer {
 
 impl Answer {
 	/// an answer that is made up rather than resolved.
-	fn synthesized(response: Vec<u8>, action: QueryAction) -> Self {
+	fn synthesized(response: Response, action: QueryAction) -> Self {
 		Self {
-			response: response.into(),
+			response,
 			ttl: None,
 			action,
 			allowlisted: false,
@@ -105,12 +104,12 @@ fn client_info(client: &ResolvedClient) -> ClientInfo<'_> {
 fn blocked_answer(
 	filter: &FilterEngine,
 	client: &ResolvedClient,
-	response: &[u8],
+	response: &Response,
 ) -> Option<MatchInfo> {
 	let ci = client_info(client);
-	Message::parse(response)?.answers().find_map(|record| {
+	response.message().answers().find_map(|record| {
 		if record.rtype == TYPE_CNAME {
-			let target = name::to_text(response, record.data_offset)?;
+			let target = name::to_text(response.bytes(), record.data_offset)?;
 			return blocking_rule(filter.check(&target, "CNAME", &ci));
 		}
 		let rtype = match record.rtype {
@@ -246,7 +245,7 @@ impl Engine {
 		}
 	}
 
-	async fn rewrite(&self, state: &EngineState, key: &QueryKey, data: &RewriteData) -> Vec<u8> {
+	async fn rewrite(&self, state: &EngineState, key: &QueryKey, data: &RewriteData) -> Response {
 		match rewrite_response(key, data, state.blocking.ttl) {
 			Rewritten::Done(response) => response,
 			Rewritten::ResolveCname { response, target } => {
@@ -317,7 +316,7 @@ impl Engine {
 		if !stats_on && !log_on {
 			return;
 		}
-		let rcode = Message::parse(&answer.response).map_or(RCODE_SERVFAIL, |m| m.rcode());
+		let rcode = answer.response.message().rcode();
 		let mut entry = QueryLogEntry {
 			id: 0,
 			time_ms: now_ms(),

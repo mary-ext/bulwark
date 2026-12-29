@@ -10,7 +10,7 @@ use bulwark_wire::consts::{
 };
 use bulwark_wire::message::Message;
 use bulwark_wire::query::QueryKey;
-use bulwark_wire::response::normalize;
+use bulwark_wire::response::{normalize, Response};
 use futures::future::{BoxFuture, Shared};
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
@@ -241,7 +241,7 @@ impl Upstream {
 	/// sends a query that every working resolver answers.
 	async fn probe(&self) -> Result<()> {
 		let key = key_for("", TYPE_NS)?;
-		check_rcode(&self.ask(&key).await?)
+		check_rcode(&read_answer(&self.ask(&key).await?, &key)?)
 	}
 
 	async fn ask(&self, key: &QueryKey) -> Result<Vec<u8>> {
@@ -331,8 +331,8 @@ pub struct UpstreamStat {
 /// an upstream's answer to a query.
 #[derive(Debug, Clone)]
 pub struct Resolved {
-	/// the [normalized](bulwark_wire::response::normalize) response.
-	pub response: Arc<[u8]>,
+	/// the response.
+	pub response: Response,
 	/// display name of the answering upstream.
 	pub upstream: Arc<str>,
 	/// round-trip time in milliseconds.
@@ -463,16 +463,18 @@ impl UpstreamPool {
 
 // #region resolution
 
+fn read_answer(response: &[u8], key: &QueryKey) -> Result<Response> {
+	normalize(response, key).ok_or_else(|| UpstreamError::Proto("malformed response".into()))
+}
+
 /// fails unless the response settles the query, even if by denying that the name exists.
-fn check_rcode(response: &[u8]) -> Result<()> {
-	let rcode = Message::parse(response).map(|m| m.rcode());
-	let name = match rcode {
-		None => return Err(UpstreamError::Proto("malformed response".into())),
-		Some(RCODE_REFUSED) => "REFUSED",
-		Some(RCODE_NOTIMP) => "NOTIMP",
-		Some(RCODE_SERVFAIL) => "SERVFAIL",
-		Some(RCODE_FORMERR) => "FORMERR",
-		Some(_) => return Ok(()),
+fn check_rcode(response: &Response) -> Result<()> {
+	let name = match response.message().rcode() {
+		RCODE_REFUSED => "REFUSED",
+		RCODE_NOTIMP => "NOTIMP",
+		RCODE_SERVFAIL => "SERVFAIL",
+		RCODE_FORMERR => "FORMERR",
+		_ => return Ok(()),
 	};
 	Err(UpstreamError::Rcode(name.into()))
 }
@@ -558,15 +560,18 @@ async fn resolve_staggered(
 				continue;
 			}
 		};
-		let Some(response) = normalize(&response, &key) else {
-			last_error = UpstreamError::Proto("malformed response".into());
-			up.record_bad_response(&last_error);
-			continue;
+		let response = match read_answer(&response, &key) {
+			Ok(response) => response,
+			Err(e) => {
+				up.record_bad_response(&e);
+				last_error = e;
+				continue;
+			}
 		};
 		let resolved = Resolved {
 			upstream: up.name.clone(),
 			rtt_ms: elapsed.as_secs_f64() * 1000.0,
-			response: response.into(),
+			response,
 		};
 		if let Err(e) = check_rcode(&resolved.response) {
 			up.record_bad_response(&e);

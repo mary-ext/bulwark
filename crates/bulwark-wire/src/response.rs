@@ -1,6 +1,8 @@
 //! answers to a [`QueryKey`], in the form that is cached: the key's question, followed by records
 //! without EDNS.
 
+use std::sync::Arc;
+
 use crate::consts::{
 	HEADER_LEN, QR, RA, RCODE_NOERROR, RCODE_NXDOMAIN, RCODE_SERVFAIL, TYPE_OPT, TYPE_SOA,
 };
@@ -26,16 +28,46 @@ fn matches_question(message: &Message<'_>, question: &[u8]) -> bool {
 	message.is_response() && (same_question || bare_error)
 }
 
+/// a well-formed answer to a [`QueryKey`], cheap to clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Response {
+	bytes: Arc<[u8]>,
+	question_end: usize,
+}
+
+impl Response {
+	/// restores a response from its [`bytes`](Self::bytes). returns `None` if it is malformed or has no
+	/// question.
+	pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+		let message = Message::parse(bytes).filter(|m| !m.question().is_empty())?;
+		Some(Self {
+			question_end: HEADER_LEN + message.question().len(),
+			bytes: bytes.into(),
+		})
+	}
+
+	/// the encoded response.
+	pub fn bytes(&self) -> &[u8] {
+		&self.bytes
+	}
+
+	/// the response's contents.
+	pub fn message(&self) -> Message<'_> {
+		Message::from_valid(&self.bytes, self.question_end)
+	}
+}
+
 /// converts an upstream's response to `key` into its cached form. returns `None` if it is not a
 /// well-formed answer.
-pub fn normalize(response: &[u8], key: &QueryKey) -> Option<Vec<u8>> {
+pub fn normalize(response: &[u8], key: &QueryKey) -> Option<Response> {
 	let message = Message::parse(response).filter(|m| matches_question(m, key.question()))?;
 	if message.question().is_empty() {
 		return Some(Synthesized::new(key, message.rcode()).finish());
 	}
 	// EDNS is negotiated per hop. records after it, if any, are only optional hints.
 	let mut additionals: u16 = 0;
-	let mut end = HEADER_LEN + message.question().len();
+	let question_end = HEADER_LEN + message.question().len();
+	let mut end = question_end;
 	for record in message.records() {
 		if record.rtype == TYPE_OPT {
 			if record.section != Section::Additional {
@@ -55,7 +87,10 @@ pub fn normalize(response: &[u8], key: &QueryKey) -> Option<Vec<u8>> {
 	let mut normalized = response[..end].to_vec();
 	normalized[10..HEADER_LEN].copy_from_slice(&additionals.to_be_bytes());
 	normalized[3] |= RA;
-	Some(normalized)
+	Some(Response {
+		bytes: normalized.into(),
+		question_end,
+	})
 }
 
 /// how long a response may be cached according to its records, in seconds. returns `None` if it must
@@ -84,6 +119,7 @@ fn negative_ttl(soa: &Record<'_>) -> u32 {
 #[derive(Debug, Clone)]
 pub struct Synthesized {
 	buf: Vec<u8>,
+	question_end: usize,
 }
 
 /// compression pointer to the question's name.
@@ -94,7 +130,10 @@ impl Synthesized {
 	pub fn new(key: &QueryKey, rcode: u8) -> Self {
 		let mut buf = vec![0, 0, QR, RA | rcode, 0, 1, 0, 0, 0, 0, 0, 0];
 		buf.extend_from_slice(key.question());
-		Self { buf }
+		Self {
+			question_end: buf.len(),
+			buf,
+		}
 	}
 
 	/// adds an answer owned by the queried name. all answers must precede authority records.
@@ -136,8 +175,11 @@ impl Synthesized {
 		self
 	}
 
-	/// the encoded response.
-	pub fn finish(self) -> Vec<u8> {
-		self.buf
+	/// completes the response.
+	pub fn finish(self) -> Response {
+		Response {
+			bytes: self.buf.into(),
+			question_end: self.question_end,
+		}
 	}
 }

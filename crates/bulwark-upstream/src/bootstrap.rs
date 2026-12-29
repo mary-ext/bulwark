@@ -155,7 +155,7 @@ mod tests {
 					let ip = [192, 0, 2, last.load(Ordering::SeqCst)];
 					response = response.answer(TYPE_A, 60, &ip);
 				}
-				let mut response = response.finish();
+				let mut response = response.finish().bytes().to_vec();
 				response[..2].copy_from_slice(&buf[..2]);
 				socket.send_to(&response, peer).await.unwrap();
 			}
