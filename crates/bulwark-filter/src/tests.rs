@@ -540,7 +540,11 @@ fn hosts_lines_are_plain_however_they_are_spaced() {
 		assert_eq!(blocking_rule(&e, domain).1, rule);
 	}
 	assert_eq!(e.len(), 4);
-	assert_eq!(e.mem_report().1, 2, "only the line with two names is special");
+	assert_eq!(
+		e.mem_report().1,
+		2,
+		"only the line with two names is special"
+	);
 }
 
 #[test]
@@ -575,6 +579,19 @@ fn closest_domain_wins_among_equal_priorities() {
 	assert!(e.check("deep.example.test", "A", &ci()).is_blocked());
 	assert!(matches!(
 		e.check("example.test", "A", &ci()),
+		Verdict::Rewrite { .. }
+	));
+}
+
+#[test]
+fn rules_overriding_a_rewrite_are_not_redundant() {
+	let e = compile_one(
+		"||example.test^$dnsrewrite=1.1.1.1\n||deep.example.test^\n0.0.0.0 host.example.test\n||test^",
+	);
+	assert!(e.check("deep.example.test", "A", &ci()).is_blocked());
+	assert!(e.check("host.example.test", "A", &ci()).is_blocked());
+	assert!(matches!(
+		e.check("other.example.test", "A", &ci()),
 		Verdict::Rewrite { .. }
 	));
 }

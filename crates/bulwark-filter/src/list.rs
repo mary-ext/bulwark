@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::{FilterEngine, SpecialRule};
 use crate::parser::{parse_line, parse_plain, Parsed};
 use crate::plain::{Form, PlainRule, PlainRules};
+use crate::rule::{Action, Pattern};
 
 /// per-list statistics gathered while compiling.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -114,9 +115,18 @@ impl Compiler {
 			.map(|(_, rule)| rule)
 			.collect();
 
+		let rewritten: HashSet<String> = special
+			.iter()
+			.filter(|r| r.rule.action == Action::Rewrite)
+			.filter_map(|r| match &r.rule.pattern {
+				Pattern::Exact(domain) | Pattern::Subdomain(domain) => Some(domain.clone()),
+				Pattern::Wildcard(_) | Pattern::Regex(_) => None,
+			})
+			.collect();
+
 		// keep special rules ordered among the plain rules that move.
 		let mut unmoved = 0;
-		let plain = plain.compact(|from, to| {
+		let plain = plain.compact(&rewritten, |from, to| {
 			while let Some(rule) = special.get_mut(unmoved).filter(|r| r.plain_offset <= from) {
 				rule.plain_offset = to;
 				unmoved += 1;

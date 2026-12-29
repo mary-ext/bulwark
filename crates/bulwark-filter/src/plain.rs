@@ -1,5 +1,7 @@
 //! compact storage for plain domain blocks, which make up nearly all of a typical blocklist.
 
+use std::collections::HashSet;
+
 use hashbrown::hash_table::Entry;
 use hashbrown::HashTable;
 
@@ -191,23 +193,29 @@ impl PlainRules {
 		found
 	}
 
-	/// whether another rule blocks everything that `rule` does.
-	fn is_redundant(&self, rule: PlainRule<'_>) -> bool {
-		let itself = rule.form.is_exact().then_some(rule.domain);
-		itself
-			.into_iter()
-			.chain(parents(rule.domain))
-			.any(|domain| self.find(domain).subdomain.is_some())
+	/// whether another rule blocks everything that `rule` does, with no domain in `rewritten` on the
+	/// way to it. a rewrite there would lose to `rule`, but win over the broader one.
+	fn is_redundant(&self, rule: PlainRule<'_>, rewritten: &HashSet<String>) -> bool {
+		for domain in std::iter::once(rule.domain).chain(parents(rule.domain)) {
+			if rewritten.contains(domain) {
+				return false;
+			}
+			let is_broader = rule.form.is_exact() || domain != rule.domain;
+			if is_broader && self.find(domain).subdomain.is_some() {
+				return true;
+			}
+		}
+		false
 	}
 
 	/// drops removed and redundant rules from the storage, passing each kept rule's old and new offset
-	/// to `moved` in order.
-	pub fn compact(self, mut moved: impl FnMut(u32, u32)) -> Self {
+	/// to `moved` in order. `rewritten` holds the domains that have a rewrite rule.
+	pub fn compact(self, rewritten: &HashSet<String>, mut moved: impl FnMut(u32, u32)) -> Self {
 		let mut kept: Vec<u32> = self
 			.table
 			.iter()
 			.copied()
-			.filter(|&at| !self.is_redundant(self.get(at)))
+			.filter(|&at| !self.is_redundant(self.get(at), rewritten))
 			.collect();
 		kept.sort_unstable();
 
