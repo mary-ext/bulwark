@@ -1,6 +1,8 @@
 //! Bulwark REST API schema.
 
-use utoipa::OpenApi;
+use axum::http::StatusCode;
+use utoipa::openapi::RefOr;
+use utoipa::{Modify, OpenApi};
 
 use crate::{api, dto};
 
@@ -13,6 +15,7 @@ use crate::{api, dto};
         version = env!("CARGO_PKG_VERSION"),
         license(name = "MIT")
     ),
+    modifiers(&DefaultResponseDescriptions),
     paths(
         api::status,
         api::setup,
@@ -96,3 +99,36 @@ use crate::{api, dto};
     )
 )]
 pub struct ApiDoc;
+
+/// describes responses that have no description of their own by their status's reason phrase.
+///
+/// OpenAPI 3.1 requires the field, but utoipa leaves it out when empty.
+struct DefaultResponseDescriptions;
+
+impl Modify for DefaultResponseDescriptions {
+	fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+		let operations = openapi.paths.paths.values_mut().flat_map(|item| {
+			[
+				&mut item.get,
+				&mut item.put,
+				&mut item.post,
+				&mut item.delete,
+				&mut item.patch,
+			]
+		});
+		for operation in operations.flatten() {
+			for (status, response) in &mut operation.responses.responses {
+				let RefOr::T(response) = response else {
+					continue;
+				};
+				if !response.description.is_empty() {
+					continue;
+				}
+				let reason = StatusCode::from_bytes(status.as_bytes())
+					.ok()
+					.and_then(|status| status.canonical_reason());
+				response.description = reason.unwrap_or(status).to_owned();
+			}
+		}
+	}
+}

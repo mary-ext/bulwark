@@ -22,7 +22,7 @@ use tokio_rustls::TlsAcceptor;
 fn tls_acceptor() -> TlsAcceptor {
 	let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
 	add_trust_root(cert.cert.der().clone());
-	let key = PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
+	let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
 	let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 	let mut config = rustls::ServerConfig::builder_with_provider(provider)
 		.with_safe_default_protocol_versions()

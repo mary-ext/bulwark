@@ -103,8 +103,8 @@ struct Certs {
 
 fn generate_certs() -> Certs {
 	use rcgen::{
-		BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair,
-		KeyUsagePurpose,
+		BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
+		KeyPair, KeyUsagePurpose,
 	};
 	let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
 	ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
@@ -122,7 +122,8 @@ fn generate_certs() -> Certs {
 	leaf_params.is_ca = IsCa::NoCa;
 	leaf_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
 	let leaf_key = KeyPair::generate().unwrap();
-	let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_cert, &ca_key).unwrap();
+	let issuer = Issuer::from_params(&ca_params, &ca_key);
+	let leaf_cert = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
 
 	Certs {
 		ca_der: ca_cert.der().clone(),

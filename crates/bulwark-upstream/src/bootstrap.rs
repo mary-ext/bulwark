@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::{DNSClass, Name, RData, RecordType};
 use parking_lot::Mutex;
-use rand::Rng;
 
 use crate::error::{Result, UpstreamError};
 use crate::plain::UdpTransport;
@@ -92,7 +91,7 @@ impl Bootstrap {
 		// echoed response questions are fully qualified.
 		let mut name = Name::from_str(host).map_err(|e| UpstreamError::Proto(e.to_string()))?;
 		name.set_fqdn(true);
-		let mut msg = Message::new(rand::rng().random(), MessageType::Query, OpCode::Query);
+		let mut msg = Message::new(rand::random(), MessageType::Query, OpCode::Query);
 		msg.metadata.recursion_desired = true;
 		let mut q = Query::query(name, rtype);
 		q.set_query_class(DNSClass::IN);

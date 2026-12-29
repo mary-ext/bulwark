@@ -17,11 +17,11 @@ ipnet.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 # match the production allocator in memory probes.
-tikv-jemallocator = "0.6"
+tikv-jemallocator = "0.8"
 # FST experiment.
 fst = "0.4"
 # allocator telemetry.
-tikv-jemalloc-ctl = "0.6"
+tikv-jemalloc-ctl = "0.8"
 
 [lints]
 workspace = true

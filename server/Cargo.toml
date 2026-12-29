@@ -44,14 +44,14 @@ rand.workspace = true
 turso.workspace = true
 mime_guess = "2"
 # server allocator.
-tikv-jemallocator = "0.6"
-tikv-jemalloc-ctl = "0.6"
+tikv-jemallocator = "0.8"
+tikv-jemalloc-ctl = "0.8"
 
 [dev-dependencies]
 # local TLS roots for benchmarks and tests.
 bulwark-upstream = { workspace = true, features = ["test-trust-roots"] }
 # mock certificates.
-rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # mock TLS and QUIC servers.
 rustls.workspace = true
 rustls-pki-types.workspace = true

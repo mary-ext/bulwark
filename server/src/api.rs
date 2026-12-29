@@ -966,7 +966,7 @@ pub struct ClientInput {
 
 /// a random hex id not already in use by an existing client.
 fn new_client_id(existing: &[ClientConfig]) -> String {
-	use rand::RngCore;
+	use rand::Rng;
 	loop {
 		let mut bytes = [0u8; 8];
 		rand::rng().fill_bytes(&mut bytes);

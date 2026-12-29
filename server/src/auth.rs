@@ -2,12 +2,13 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use hmac::{Hmac, Mac};
-use rand::RngCore;
+use hmac::{Hmac, KeyInit, Mac};
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
@@ -19,12 +20,10 @@ type HmacSha256 = Hmac<Sha256>;
 ///
 /// returns an error if the salt or password cannot be hashed.
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
-	let mut salt_bytes = [0u8; 16];
-	rand::rng().fill_bytes(&mut salt_bytes);
-	let salt =
-		SaltString::encode_b64(&salt_bytes).map_err(|e| anyhow::anyhow!("salt error: {e}"))?;
-	let hash = Argon2::default()
-		.hash_password(password.as_bytes(), &salt)
+	let mut salt = [0u8; 16];
+	rand::rng().fill_bytes(&mut salt);
+	let hash: PasswordHash = Argon2::default()
+		.hash_password_with_salt(password.as_bytes(), &salt)
 		.map_err(|e| anyhow::anyhow!("hash error: {e}"))?;
 	Ok(hash.to_string())
 }
@@ -168,6 +167,14 @@ mod tests {
 		let h = hash_password("hunter2").unwrap();
 		assert!(verify_password("hunter2", &h));
 		assert!(!verify_password("wrong", &h));
+	}
+
+	#[test]
+	fn verifies_hash_from_argon2_0_5() {
+		// hashes persisted before the argon2 0.6 upgrade must keep working.
+		let h = "$argon2id$v=19$m=19456,t=2,p=1$BwcHBwcHBwcHBwcHBwcHBw$YKyQnOC5V1VGBUUiy3+cYg1ACUwGPnP6VMRgR0vdBWA";
+		assert!(verify_password("hunter2", h));
+		assert!(!verify_password("wrong", h));
 	}
 
 	#[test]
