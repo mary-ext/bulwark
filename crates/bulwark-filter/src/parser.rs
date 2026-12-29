@@ -193,23 +193,17 @@ fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
 		if domain.is_empty() || HOSTS_NOISE.contains(&domain.as_str()) {
 			continue;
 		}
-		let (action, mods) = if block {
-			(Action::Block, None)
+		let action = if block {
+			Action::Block
 		} else {
-			(
-				Action::Rewrite,
-				Some(Box::new(RuleMods {
-					rewrite: Some(ip_rewrite(ip)),
-					..Default::default()
-				})),
-			)
+			Action::Rewrite(ip_rewrite(ip))
 		};
 		rules.push(BuildRule {
 			rule: Rule {
 				raw: format!("{first} {host}"),
 				action,
 				pattern: Pattern::Exact(domain.clone()),
-				mods,
+				mods: None,
 			},
 			badfilter: false,
 			signature: format!("hosts|{domain}|{}", if block { "block" } else { "rewrite" }),
@@ -251,7 +245,7 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 		return Err(ParseError::Invalid("empty pattern".into()));
 	}
 
-	let signature = make_signature(action, pattern_str, mods_str);
+	let signature = make_signature(&action, pattern_str, mods_str);
 
 	let pattern = parse_pattern(pattern_str)?;
 	let mut badfilter = false;
@@ -288,9 +282,9 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 					m.denyallow = domains;
 				}
 				"dnsrewrite" => {
-					m.rewrite = Some(parse_dnsrewrite(value.unwrap_or(""))?);
-					if action == Action::Block {
-						action = Action::Rewrite;
+					let data = parse_dnsrewrite(value.unwrap_or(""))?;
+					if action != Action::Allow {
+						action = Action::Rewrite(data);
 					}
 				}
 				_ => return Ok(Parsed::Unsupported),
@@ -317,8 +311,8 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 }
 
 /// builds a canonical signature for deduplication and `$badfilter`.
-fn make_signature(action: Action, pattern: &str, mods: Option<&str>) -> String {
-	let prefix = if action == Action::Allow { "@@" } else { "" };
+fn make_signature(action: &Action, pattern: &str, mods: Option<&str>) -> String {
+	let prefix = if *action == Action::Allow { "@@" } else { "" };
 	let mut parts: Vec<String> = mods
 		.map(|m| {
 			m.split(',')

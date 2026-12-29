@@ -156,7 +156,7 @@ impl Compiler {
 
 		let rewritten: HashSet<String> = special
 			.iter()
-			.filter(|r| r.rule.action == Action::Rewrite)
+			.filter(|r| matches!(r.rule.action, Action::Rewrite(_)))
 			.filter_map(|r| match &r.rule.pattern {
 				Pattern::Exact(domain) | Pattern::Subdomain(domain) => Some(domain.clone()),
 				Pattern::Wildcard(_) | Pattern::Regex(_) => None,

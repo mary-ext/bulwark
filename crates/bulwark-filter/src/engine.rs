@@ -185,7 +185,7 @@ fn applicable(rule: &Rule, domain: &str, rtype: &str, client: &ClientInfo<'_>) -
 	let Some(m) = &rule.mods else {
 		return true;
 	};
-	let honors_denyallow = matches!(rule.action, Action::Block | Action::Rewrite);
+	let honors_denyallow = matches!(rule.action, Action::Block | Action::Rewrite(_));
 	let denied = honors_denyallow && m.denyallow.iter().any(|base| is_subdomain_of(domain, base));
 	!denied
 		&& m.dnstype.as_ref().is_none_or(|f| f.matches(rtype))
@@ -328,11 +328,13 @@ impl FilterEngine {
 			list_id: *list_id,
 			rule: rule.raw.clone(),
 		};
-		let rewrite = rule.mods.as_ref().and_then(|m| m.rewrite.clone());
-		match (rule.action, rewrite) {
-			(Action::Allow, _) => Verdict::Allow { rule: Some(info) },
-			(Action::Rewrite, Some(data)) => Verdict::Rewrite { info, data },
-			(Action::Block | Action::Rewrite, _) => Verdict::Block(info),
+		match &rule.action {
+			Action::Allow => Verdict::Allow { rule: Some(info) },
+			Action::Block => Verdict::Block(info),
+			Action::Rewrite(data) => Verdict::Rewrite {
+				info,
+				data: data.clone(),
+			},
 		}
 	}
 }

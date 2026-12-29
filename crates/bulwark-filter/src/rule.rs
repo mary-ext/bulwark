@@ -8,14 +8,14 @@ use serde::{Deserialize, Serialize};
 use crate::glob::Glob;
 
 /// what a rule does when it matches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
 	/// block the query (synthesize a blocked response).
 	Block,
 	/// allow / unblock the query (an `@@` exception).
 	Allow,
 	/// rewrite the response (`$dnsrewrite=` or a hosts-file IP).
-	Rewrite,
+	Rewrite(RewriteData),
 }
 
 /// how a rule matches a query name.
@@ -180,8 +180,6 @@ pub struct RuleMods {
 	pub ctag: Option<CtagFilter>,
 	/// `$denyallow=` domains excluded from this (blocking) rule.
 	pub denyallow: Vec<String>,
-	/// `$dnsrewrite=` answer; set only on rewrite rules.
-	pub rewrite: Option<RewriteData>,
 }
 
 impl RuleMods {
@@ -192,7 +190,6 @@ impl RuleMods {
 			&& self.client.is_none()
 			&& self.ctag.is_none()
 			&& self.denyallow.is_empty()
-			&& self.rewrite.is_none()
 	}
 }
 
@@ -228,7 +225,7 @@ impl Rule {
 	pub fn priority(&self) -> u32 {
 		let mut score = match self.action {
 			Action::Allow => 2,
-			Action::Block | Action::Rewrite => 1,
+			Action::Block | Action::Rewrite(_) => 1,
 		};
 		if self.mods.as_ref().is_some_and(|m| m.important) {
 			score += 100;
