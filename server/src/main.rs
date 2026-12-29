@@ -13,8 +13,8 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-/// threads that run the server. a home network keeps one of them busy at most, and the second keeps
-/// answering while a request to the web UI takes longer.
+/// threads that run everything but UDP queries that need no upstream, which have their own. a home network
+/// keeps one of them busy at most, and the second keeps going while a request to the web UI takes longer.
 const WORKER_THREADS: usize = 2;
 
 /// makes glibc return the memory of large allocations, such as a replaced filter, as soon as they are
@@ -104,7 +104,7 @@ async fn run() -> anyhow::Result<()> {
 
 	let dns_binds = config.read().await.server.dns_bind.clone();
 	match bulwark_engine::server::spawn(engine.clone(), &dns_binds).await {
-		Ok(_handles) => {}
+		Ok(()) => {}
 		Err(e) => {
 			// keep the web UI available when a DNS bind fails.
 			tracing::error!(error = %e, "failed to bind DNS listeners (web UI still starts)");
