@@ -230,17 +230,19 @@ impl Engine {
 		}
 
 		let answer = self.resolve(state, key).await;
+		if allowlisted {
+			return Answer {
+				allowlisted,
+				..answer
+			};
+		}
 		// responses are cached unfiltered, since rules and clients differ between hits.
 		match filter.and_then(|f| blocked_answer(f, client, &answer.response)) {
 			Some(info) => Answer {
-				allowlisted,
 				upstream_rtt_ms: answer.upstream_rtt_ms,
 				..Answer::blocked(key, info, &state.blocking)
 			},
-			None => Answer {
-				allowlisted,
-				..answer
-			},
+			None => answer,
 		}
 	}
 

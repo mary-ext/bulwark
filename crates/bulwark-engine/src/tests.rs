@@ -249,6 +249,15 @@ async fn uncloaks_blocked_cname_target() {
 }
 
 #[tokio::test]
+async fn allowed_names_may_lead_to_blocked_ones() {
+	let up = mock_upstream_cname("tracker.evil.net.", Ipv4Addr::new(1, 2, 3, 4)).await;
+	let engine = make_engine("||tracker.evil.net^\n@@||data.brand.com^", up).await;
+	let r = ask(&engine, query("data.brand.com.", RecordType::A)).await;
+	assert_eq!(r.metadata.response_code, ResponseCode::NoError);
+	assert_eq!(r.answers.len(), 2);
+}
+
+#[tokio::test]
 async fn uncloak_block_is_cached() {
 	let up = mock_upstream_cname("tracker.evil.net.", Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("||tracker.evil.net^", up).await;

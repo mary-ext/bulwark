@@ -83,7 +83,7 @@ impl QueryLogEntry {
 
 	/// whether the query was blocked.
 	pub fn is_blocked(&self) -> bool {
-		matches!(self.action, QueryAction::Blocked { .. }) && !self.allowlisted
+		matches!(self.action, QueryAction::Blocked { .. })
 	}
 
 	/// the rule text that matched, if the query was blocked or rewritten.
