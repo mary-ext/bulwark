@@ -357,14 +357,9 @@ impl QueryLog {
 		self.anonymize.store(settings.anonymize, Ordering::Relaxed);
 	}
 
-	/// whether entries are logged.
-	pub fn is_enabled(&self) -> bool {
-		self.enabled.load(Ordering::Relaxed)
-	}
-
 	/// logs an entry without waiting for the disk.
 	pub fn push(&self, mut entry: QueryLogEntry) {
-		if !self.is_enabled() {
+		if !self.enabled.load(Ordering::Relaxed) {
 			return;
 		}
 		if self.anonymize.load(Ordering::Relaxed) {

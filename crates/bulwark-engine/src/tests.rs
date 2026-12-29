@@ -73,7 +73,7 @@ async fn mock_upstream_aaaa(answer_ip: Ipv6Addr) -> SocketAddr {
 	mock(vec![(None, RData::AAAA(AAAA(answer_ip)))]).await.0
 }
 
-async fn make_engine(rules: &str, upstream: SocketAddr) -> Arc<Engine> {
+pub async fn make_engine(rules: &str, upstream: SocketAddr) -> Arc<Engine> {
 	let pool = Arc::new(
 		UpstreamPool::build(
 			&[PoolEntry {

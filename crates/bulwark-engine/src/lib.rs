@@ -11,7 +11,7 @@ pub mod stats;
 
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
 use bulwark_filter::engine::{FilterEngine, MatchInfo, Verdict};
@@ -129,6 +129,97 @@ fn blocking_rule(verdict: Verdict) -> Option<MatchInfo> {
 
 // #endregion
 
+// #region requests
+
+/// a query being processed, against the configuration at the time it arrived.
+struct Request {
+	key: QueryKey,
+	/// the queried name as text.
+	name: String,
+	client: ResolvedClient,
+	state: Arc<EngineState>,
+	started: Instant,
+}
+
+impl Request {
+	/// the filter that applies to the client, if any.
+	fn filter(&self) -> Option<&FilterEngine> {
+		let is_enabled = self.state.filtering_enabled && self.client.filtering_enabled;
+		is_enabled.then_some(&*self.state.filter)
+	}
+
+	/// blocks an answer that leads to something blocked, unless the queried name is allowed explicitly.
+	/// responses are cached unfiltered, since rules and clients differ between hits.
+	fn filter_answer(&self, answer: Answer, allowlisted: bool) -> Answer {
+		if allowlisted {
+			return Answer {
+				allowlisted,
+				..answer
+			};
+		}
+		let filter = self.filter();
+		match filter.and_then(|f| blocked_answer(f, &self.client, &answer.response)) {
+			Some(info) => Answer {
+				upstream_rtt_ms: answer.upstream_rtt_ms,
+				..Answer::blocked(&self.key, info, &self.state.blocking)
+			},
+			None => answer,
+		}
+	}
+}
+
+/// a rewrite to an alias whose target still has to be resolved.
+struct AliasRewrite {
+	/// response so far.
+	response: Synthesized,
+	action: QueryAction,
+}
+
+impl AliasRewrite {
+	fn complete(self, target: &Answer) -> Answer {
+		let response = append_addresses(self.response, &target.response, target.ttl).finish();
+		Answer::synthesized(response, self.action)
+	}
+}
+
+/// what to ask an upstream.
+enum Question {
+	/// the client's query.
+	Query {
+		/// whether an `@@` exception matched.
+		allowlisted: bool,
+	},
+	/// the addresses of the name that the query is rewritten to.
+	RewriteTarget {
+		rewrite: AliasRewrite,
+		target: QueryKey,
+	},
+}
+
+/// how to go on with a query.
+enum Decision {
+	Answer(Answer),
+	Ask(Question),
+}
+
+/// a query that needs an upstream, to be passed to [`Engine::finish`].
+pub(crate) struct Waiting {
+	message: Vec<u8>,
+	transport: ReplyTransport,
+	request: Request,
+	question: Question,
+}
+
+/// the outcome of [`Engine::begin`].
+pub(crate) enum Progress {
+	/// the reply to send, if any.
+	Done(Option<Vec<u8>>),
+	/// an upstream has to be asked.
+	Waiting(Box<Waiting>),
+}
+
+// #endregion
+
 // #region engine
 
 impl Engine {
@@ -183,89 +274,146 @@ impl Engine {
 	}
 
 	/// processes a client's message and records its outcome. returns the reply to send, if any.
+	///
+	/// # Panics
+	///
+	/// panics outside of a Tokio runtime if a stale answer has to be refreshed.
 	pub async fn handle(
 		&self,
 		message: &[u8],
 		client_ip: IpAddr,
 		transport: ReplyTransport,
 	) -> Option<Vec<u8>> {
-		let start = Instant::now();
+		match self.begin(message, client_ip, transport) {
+			Progress::Done(reply) => reply,
+			Progress::Waiting(waiting) => self.finish(waiting).await,
+		}
+	}
+
+	/// processes a client's message as far as possible without asking an upstream, which is all the way
+	/// for most queries.
+	pub(crate) fn begin(
+		&self,
+		message: &[u8],
+		client_ip: IpAddr,
+		transport: ReplyTransport,
+	) -> Progress {
+		let started = Instant::now();
 		let query = match Query::parse(message) {
 			Ok(query) => query,
-			Err(Rejection::Ignore) => return None,
-			Err(Rejection::Reply(reply)) => return Some(reply),
+			Err(Rejection::Ignore) => return Progress::Done(None),
+			Err(Rejection::Reply(reply)) => return Progress::Done(Some(reply)),
 		};
 		let state = self.state.load_full();
-		let client = state.clients.identify(client_ip);
 		let key = query.key();
+		let request = Request {
+			name: key.name(),
+			key,
+			client: state.clients.identify(client_ip),
+			state,
+			started,
+		};
+		match self.answer(&request) {
+			Decision::Answer(answer) => {
+				let reply = query.reply(&answer.response, answer.ttl, transport);
+				self.record(&request, answer);
+				Progress::Done(reply)
+			}
+			Decision::Ask(question) => Progress::Waiting(Box::new(Waiting {
+				message: message.to_vec(),
+				transport,
+				request,
+				question,
+			})),
+		}
+	}
 
-		let answer = self.answer(&state, &client, &key).await;
-
+	/// asks an upstream what [`begin`](Self::begin) could not answer. returns the reply to send, if any.
+	pub(crate) async fn finish(&self, waiting: Box<Waiting>) -> Option<Vec<u8>> {
+		let Waiting {
+			message,
+			transport,
+			request,
+			question,
+		} = *waiting;
+		let answer = match question {
+			Question::Query { allowlisted } => {
+				let answer = self.forward(&request.state, &request.key).await;
+				request.filter_answer(answer, allowlisted)
+			}
+			Question::RewriteTarget { rewrite, target } => {
+				let resolved = self.forward(&request.state, &target).await;
+				rewrite.complete(&resolved)
+			}
+		};
+		let query = Query::parse(&message).ok()?;
 		let reply = query.reply(&answer.response, answer.ttl, transport);
-		self.record(&key, client_ip, answer, start.elapsed());
+		self.record(&request, answer);
 		reply
 	}
 
-	async fn answer(&self, state: &EngineState, client: &ResolvedClient, key: &QueryKey) -> Answer {
-		let filter = (state.filtering_enabled && client.filtering_enabled).then_some(&state.filter);
-
+	/// answers a query from the rules and the cache, or decides what to ask an upstream.
+	fn answer(&self, request: &Request) -> Decision {
+		let Request {
+			key,
+			name,
+			client,
+			state,
+			..
+		} = request;
 		let mut allowlisted = false;
-		if let Some(filter) = filter {
-			match filter.check(&key.name(), key.rtype(), &client_info(client)) {
-				Verdict::Block(info) => return Answer::blocked(key, info, &state.blocking),
+		if let Some(filter) = request.filter() {
+			match filter.check(name, key.rtype(), &client_info(client)) {
+				Verdict::Block(info) => {
+					return Decision::Answer(Answer::blocked(key, info, &state.blocking));
+				}
 				Verdict::Rewrite { info, data } => {
-					let response = self.rewrite(state, key, &data).await;
 					let action = QueryAction::Rewritten {
 						rule: info.rule,
 						list_id: info.list_id,
 					};
-					return Answer::synthesized(response, action);
+					return self.rewrite(request, &data, action);
 				}
 				Verdict::Allow { rule } => allowlisted = rule.is_some(),
 			}
 		}
-
-		let answer = self.resolve(state, key).await;
-		if allowlisted {
-			return Answer {
-				allowlisted,
-				..answer
-			};
-		}
-		// responses are cached unfiltered, since rules and clients differ between hits.
-		match filter.and_then(|f| blocked_answer(f, client, &answer.response)) {
-			Some(info) => Answer {
-				upstream_rtt_ms: answer.upstream_rtt_ms,
-				..Answer::blocked(key, info, &state.blocking)
-			},
-			None => answer,
+		match self.cached(&state.pool, key) {
+			Some(answer) => Decision::Answer(request.filter_answer(answer, allowlisted)),
+			None => Decision::Ask(Question::Query { allowlisted }),
 		}
 	}
 
-	async fn rewrite(&self, state: &EngineState, key: &QueryKey, data: &RewriteData) -> Response {
+	fn rewrite(&self, request: &Request, data: &RewriteData, action: QueryAction) -> Decision {
+		let Request { state, key, .. } = request;
 		match rewrite_response(key, data, state.blocking.ttl) {
-			Rewritten::Done(response) => response,
+			Rewritten::Done(response) => Decision::Answer(Answer::synthesized(response, action)),
 			Rewritten::ResolveCname { response, target } => {
-				let target = self.resolve(state, &target).await;
-				append_addresses(response, &target.response, target.ttl).finish()
+				let rewrite = AliasRewrite { response, action };
+				match self.cached(&state.pool, &target) {
+					Some(resolved) => Decision::Answer(rewrite.complete(&resolved)),
+					None => Decision::Ask(Question::RewriteTarget { rewrite, target }),
+				}
 			}
 		}
 	}
 
-	/// answers from the cache or an upstream, without filtering.
-	async fn resolve(&self, state: &EngineState, key: &QueryKey) -> Answer {
-		if let Some(hit) = self.cache.get(key) {
-			if hit.freshness == HitFreshness::Stale {
-				self.spawn_refresh(state.pool.clone(), key.clone());
-			}
-			return Answer {
-				response: hit.response,
-				ttl: Some(hit.ttl),
-				action: QueryAction::Cached,
-				allowlisted: false,
-				upstream_rtt_ms: None,
-			};
+	/// answers from the cache, without filtering.
+	fn cached(&self, pool: &Arc<UpstreamPool>, key: &QueryKey) -> Option<Answer> {
+		let hit = self.cache.get(key)?;
+		if hit.freshness == HitFreshness::Stale {
+			self.spawn_refresh(pool.clone(), key.clone());
 		}
+		Some(Answer {
+			response: hit.response,
+			ttl: Some(hit.ttl),
+			action: QueryAction::Cached,
+			allowlisted: false,
+			upstream_rtt_ms: None,
+		})
+	}
+
+	/// answers from an upstream, without filtering.
+	async fn forward(&self, state: &EngineState, key: &QueryKey) -> Answer {
 		match state.pool.resolve(key).await {
 			Ok(resolved) => {
 				self.cache.insert(key.clone(), resolved.response.clone());
@@ -300,27 +448,18 @@ impl Engine {
 	}
 
 	/// records a completed query in the statistics and the query log.
-	fn record(&self, key: &QueryKey, client_ip: IpAddr, answer: Answer, elapsed: Duration) {
-		let stats_on = self.stats.is_enabled();
-		let log_on = self.log.is_enabled();
-		if !stats_on && !log_on {
-			return;
-		}
+	fn record(&self, request: &Request, answer: Answer) {
 		let entry = QueryLogEntry {
 			time_ms: now_ms(),
-			client_ip: Some(client_ip),
+			client_ip: Some(request.client.ip),
 			action: answer.action,
 			allowlisted: answer.allowlisted,
 			response: answer.response,
-			elapsed,
+			elapsed: request.started.elapsed(),
 		};
-		if stats_on {
-			self.stats
-				.record(&key.name(), &entry, answer.upstream_rtt_ms);
-		}
-		if log_on {
-			self.log.push(entry);
-		}
+		self.stats
+			.record(&request.name, &entry, answer.upstream_rtt_ms);
+		self.log.push(entry);
 	}
 }
 

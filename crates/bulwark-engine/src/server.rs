@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-use crate::Engine;
+use crate::{Engine, Progress};
 
 /// timeout between TCP queries.
 const TCP_IDLE: Duration = Duration::from_secs(30);
@@ -19,7 +19,7 @@ const TCP_IDLE: Duration = Duration::from_secs(30);
 /// timeout for active TCP reads and writes.
 const TCP_IO: Duration = Duration::from_secs(10);
 
-/// maximum in-flight UDP queries per listener.
+/// maximum UDP queries per listener that wait for an upstream.
 const MAX_UDP_INFLIGHT: usize = 1024;
 
 /// max concurrent TCP connections per listener.
@@ -57,16 +57,25 @@ async fn serve_udp(engine: Arc<Engine>, socket: UdpSocket) {
 				continue;
 			}
 		};
-		let Ok(permit) = inflight.clone().acquire_owned().await else {
-			return; // semaphore closed: listener is shutting down.
+		// most queries need no upstream, and answering them costs less than handing them to a task.
+		let waiting = match engine.begin(&buf[..n], peer.ip(), ReplyTransport::Udp) {
+			Progress::Done(Some(reply)) => {
+				let _ = socket.send_to(&reply, peer).await;
+				continue;
+			}
+			Progress::Done(None) => continue,
+			Progress::Waiting(waiting) => waiting,
 		};
-		let query = buf[..n].to_vec();
+		// clients ask again, while waiting here would hold up queries that need no upstream.
+		let Ok(permit) = inflight.clone().try_acquire_owned() else {
+			tracing::debug!("too many queries are waiting for upstreams; dropping one");
+			continue;
+		};
 		let engine = engine.clone();
 		let socket = socket.clone();
 		tokio::spawn(async move {
 			let _permit = permit;
-			let reply = engine.handle(&query, peer.ip(), ReplyTransport::Udp).await;
-			if let Some(reply) = reply {
+			if let Some(reply) = engine.finish(waiting).await {
 				let _ = socket.send_to(&reply, peer).await;
 			}
 		});
@@ -116,5 +125,42 @@ async fn serve_tcp_conn(
 		let len = u16::try_from(reply.len()).map_err(io::Error::other)?;
 		let framed = [&len.to_be_bytes(), reply.as_slice()].concat();
 		tokio::time::timeout(TCP_IO, stream.write_all(&framed)).await??;
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use bulwark_wire::consts::{RCODE_NXDOMAIN, TYPE_A};
+	use bulwark_wire::message::Message;
+	use bulwark_wire::query::QueryKey;
+
+	use super::*;
+	use crate::tests::make_engine;
+
+	#[tokio::test]
+	async fn stuck_upstreams_do_not_hold_up_other_queries() {
+		let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+		let engine = make_engine("||blocked.test^", silent.local_addr().unwrap()).await;
+		let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+		let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+		client.connect(server.local_addr().unwrap()).await.unwrap();
+		tokio::spawn(serve_udp(engine, server));
+
+		let query = |name: &str| QueryKey::for_name(name, TYPE_A).unwrap().to_query();
+		for i in 0..MAX_UDP_INFLIGHT + 100 {
+			client
+				.send(&query(&format!("stuck{i}.test")))
+				.await
+				.unwrap();
+			if i % 64 == 0 {
+				tokio::time::sleep(Duration::from_millis(1)).await; // the socket's buffer is limited.
+			}
+		}
+		client.send(&query("blocked.test")).await.unwrap();
+		let mut buf = [0; 512];
+		let receiving = tokio::time::timeout(Duration::from_millis(300), client.recv(&mut buf));
+		let len = receiving.await.expect("answered in time").unwrap();
+		let reply = Message::parse(&buf[..len]).unwrap();
+		assert_eq!(reply.rcode(), RCODE_NXDOMAIN);
 	}
 }

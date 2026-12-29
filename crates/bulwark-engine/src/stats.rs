@@ -201,11 +201,6 @@ impl Stats {
 		state.settings = settings;
 	}
 
-	/// whether queries are counted.
-	pub fn is_enabled(&self) -> bool {
-		self.state.lock().settings.enabled
-	}
-
 	/// records a completed query for `domain`, with the round-trip time of the upstream if one was asked.
 	pub fn record(&self, domain: &str, entry: &QueryLogEntry, upstream_rtt_ms: Option<f64>) {
 		let mut state = self.state.lock();
