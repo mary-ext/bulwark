@@ -463,7 +463,8 @@ impl Engine {
 	}
 }
 
-fn now_ms() -> i64 {
+/// the current time in Unix epoch milliseconds.
+pub fn now_ms() -> i64 {
 	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.ok()

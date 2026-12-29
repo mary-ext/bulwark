@@ -12,7 +12,7 @@ use bulwark_wire::consts::TYPE_A;
 async fn state_in(dir: &std::path::Path) -> AppState {
 	let paths = Paths::new(dir.to_path_buf());
 	ensure_dirs(&paths).unwrap();
-	write_list_text(&paths, 1, "||old.test^").unwrap();
+	write_list_text(&paths, 1, "||old.test^").await.unwrap();
 	let mut config = Config::default();
 	config.filtering.lists.push(FilterListConfig {
 		id: 1,
@@ -72,7 +72,9 @@ async fn rebuilds_only_what_changed() {
 async fn picks_up_list_text_left_by_an_interrupted_refresh() {
 	let dir = tempfile::tempdir().unwrap();
 	let state = state_in(dir.path()).await;
-	write_list_text(&state.paths, 1, "||refreshed.test^").unwrap();
+	write_list_text(&state.paths, 1, "||refreshed.test^")
+		.await
+		.unwrap();
 
 	let config = state.config.read().await.clone();
 	apply_config(&state, config).await.unwrap();

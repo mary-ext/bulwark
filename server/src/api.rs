@@ -16,6 +16,7 @@ use bulwark_config::{
 	BlockingMode, CacheConfig, ClientConfig, Config, FilterListConfig, PrivacyConfig,
 	QueryLogConfig, ServerConfig, StatsConfig, UpstreamsConfig,
 };
+use bulwark_engine::now_ms;
 use bulwark_engine::querylog::{LogFilter, PageRange, QueryLog};
 use bulwark_filter::engine::{MatchInfo, Verdict};
 use bulwark_filter::rule::ClientInfo;
@@ -701,7 +702,9 @@ pub async fn add_list(
 	let (mut cfg, _update) = state.begin_update().await;
 	// allocate IDs under the update lock.
 	let id = cfg.next_list_id();
-	write_list_text(&state.paths, id, text).map_err(internal)?;
+	write_list_text(&state.paths, id, text)
+		.await
+		.map_err(internal)?;
 	cfg.filtering.lists.push(FilterListConfig {
 		id,
 		name: body.name,
@@ -808,9 +811,11 @@ pub async fn refresh_list(
 		return Err(ApiError::BadRequest("list has no URL to refresh".into()));
 	};
 	let text = fetch_list(&url).await.map_err(bad_request)?;
-	write_list_text(&state.paths, id, text).map_err(internal)?;
 
 	let (mut cfg, _update) = state.begin_update().await;
+	write_list_text(&state.paths, id, text)
+		.await
+		.map_err(internal)?;
 	if let Some(list) = cfg.filtering.lists.iter_mut().find(|l| l.id == id) {
 		list.last_updated = Some(now_ms());
 	}
@@ -1228,17 +1233,6 @@ pub async fn test_upstream(
 			error: Some(e.to_string()),
 		})),
 	}
-}
-
-// #endregion
-
-// #region helpers
-
-fn now_ms() -> i64 {
-	std::time::SystemTime::now()
-		.duration_since(std::time::UNIX_EPOCH)
-		.map(|d| d.as_millis() as i64)
-		.unwrap_or(0)
 }
 
 // #endregion

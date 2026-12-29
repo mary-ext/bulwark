@@ -289,16 +289,11 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 ///
 /// returns an error if a directory cannot be created.
 pub fn ensure_dirs(paths: &Paths) -> anyhow::Result<()> {
-	std::fs::create_dir_all(&paths.data_dir)
-		.with_context(|| format!("creating data dir {}", paths.data_dir.display()))?;
-	std::fs::create_dir_all(&paths.lists_dir)
-		.with_context(|| format!("creating lists dir {}", paths.lists_dir.display()))?;
-	std::fs::create_dir_all(&paths.querylog_dir)
-		.with_context(|| format!("creating query log dir {}", paths.querylog_dir.display()))?;
-	// protect stored credentials and query history.
-	restrict_to_owner(&paths.data_dir);
-	restrict_to_owner(&paths.lists_dir);
-	restrict_to_owner(&paths.querylog_dir);
+	for dir in [&paths.data_dir, &paths.lists_dir, &paths.querylog_dir] {
+		std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+		// protects stored credentials and query history.
+		restrict_to_owner(dir);
+	}
 	Ok(())
 }
 
@@ -331,7 +326,14 @@ pub fn apply_env_overrides(cfg: &mut Config) {
 /// # Errors
 ///
 /// returns an error if the file cannot be written.
-pub fn write_list_text(paths: &Paths, id: u32, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+pub async fn write_list_text(
+	paths: &Paths,
+	id: u32,
+	text: impl AsRef<[u8]> + Send + 'static,
+) -> io::Result<()> {
+	let path = paths.list_file(id);
 	// never expose a partial list to a concurrent compile.
-	write_atomic(&paths.list_file(id), text)
+	tokio::task::spawn_blocking(move || write_atomic(&path, text))
+		.await
+		.map_err(io::Error::other)?
 }
