@@ -116,7 +116,7 @@ fn blocked_answer(
 		};
 		record
 			.addresses()
-			.find_map(|ip| blocking_rule(filter.check(&ip.to_string(), rtype, &ci)))
+			.find_map(|ip| blocking_rule(filter.check_address(ip, rtype, &ci)))
 	})
 }
 

@@ -674,6 +674,25 @@ fn regexes_are_for_ascii() {
 }
 
 #[test]
+fn addresses_match_rules_like_names_do() {
+	let e = compile_one("||1.2.3.4^\n||6.7^\n/^9\\.9\\./\n@@||9.9.9.9^\n8.8.*\n::1\n||a.test^");
+	let is_blocked = |ip: &str| {
+		let by_address = e.check_address(ip.parse().unwrap(), TYPE_A, &ci());
+		assert_eq!(by_address, e.check(ip, TYPE_A, &ci()));
+		by_address.is_blocked()
+	};
+	for ip in ["1.2.3.4", "4.5.6.7", "9.9.1.1", "8.8.4.4", "::1"] {
+		assert!(is_blocked(ip), "{ip}");
+	}
+	for ip in ["1.2.3.5", "9.9.9.9", "::2"] {
+		assert!(!is_blocked(ip), "{ip}");
+	}
+	let plain = compile_one("||a.test^");
+	let verdict = plain.check_address("1.2.3.4".parse().unwrap(), TYPE_A, &ci());
+	assert_eq!(verdict, Verdict::Allow { rule: None });
+}
+
+#[test]
 fn never_panics_on_strange_lists() {
 	let parts = [
 		"||",

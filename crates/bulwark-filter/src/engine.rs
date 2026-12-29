@@ -3,10 +3,11 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use regex::bytes::{RegexSet, RegexSetBuilder};
 
-use crate::plain::{Form, PlainRule, PlainRules};
+use crate::plain::{PlainRule, PlainRules};
 use crate::rule::{Action, ClientInfo, Pattern, RewriteData, Rule};
 use crate::token::{for_each_query_token, tokenize_pattern_safe};
 
@@ -156,25 +157,21 @@ pub struct FilterEngine {
 
 /// decides between matching rules; the lowest wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Precedence {
+struct Precedence<'a> {
 	priority: Reverse<u32>,
 	/// labels between the query name and the rule's domain, so that closer matches win.
 	distance: usize,
-	hit: Hit,
+	hit: Hit<'a>,
 }
 
 /// a matching rule. plain and special rules never have the same domain, so only the order of special
 /// ones, which is their source order, decides anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Hit {
+enum Hit<'a> {
 	/// index into the special rules.
 	Special(u32),
-	/// the plain rule for the last `domain_len` bytes of the name.
-	Plain {
-		list_id: u32,
-		form: Form,
-		domain_len: usize,
-	},
+	/// a plain rule.
+	Plain(PlainRule<'a>),
 }
 
 /// the parent domains of `domain`, nearest first.
@@ -247,10 +244,16 @@ impl FilterEngine {
 		(self.plain.heap_bytes(), self.special.len())
 	}
 
-	/// finds the winning rule for a normalized domain.
-	fn best_match(&self, domain: &str, rtype: u16, client: &ClientInfo<'_>) -> Option<Precedence> {
-		let mut best: Option<Precedence> = None;
-		let mut consider = |candidate: Precedence| {
+	/// finds the winning rule for a normalized domain, given the plain rule that matches it.
+	fn best_match<'a>(
+		&self,
+		domain: &'a str,
+		plain: Option<PlainRule<'a>>,
+		rtype: u16,
+		client: &ClientInfo<'_>,
+	) -> Option<Precedence<'a>> {
+		let mut best: Option<Precedence<'a>> = None;
+		let mut consider = |candidate: Precedence<'a>| {
 			if best.is_none_or(|b| candidate < b) {
 				best = Some(candidate);
 			}
@@ -264,18 +267,14 @@ impl FilterEngine {
 			})
 		};
 
-		if let Some(rule) = self.plain.find(domain) {
+		if let Some(rule) = plain {
 			let labels = domain[..domain.len() - rule.domain.len()]
 				.matches('.')
 				.count();
 			consider(Precedence {
 				priority: Reverse(1),
 				distance: if rule.form.is_exact() { 0 } else { labels + 1 },
-				hit: Hit::Plain {
-					list_id: rule.list_id,
-					form: rule.form,
-					domain_len: rule.domain.len(),
-				},
+				hit: Hit::Plain(rule),
 			});
 		}
 
@@ -319,27 +318,30 @@ impl FilterEngine {
 		} else {
 			Cow::Borrowed(domain)
 		};
+		let plain = self.plain.find(&domain);
+		self.verdict(self.best_match(&domain, plain, rtype, client))
+	}
 
-		let Some(best) = self.best_match(&domain, rtype, client) else {
+	/// matches an address in the answer to a query. `rtype` is the type of the record holding it.
+	pub fn check_address(&self, ip: IpAddr, rtype: u16, client: &ClientInfo<'_>) -> Verdict {
+		// plain rules are only for hostnames.
+		if self.special.is_empty() {
 			return Verdict::Allow { rule: None };
-		};
-		let id = match best.hit {
-			Hit::Plain {
-				list_id,
-				form,
-				domain_len,
-			} => {
-				let rule = PlainRule {
-					list_id,
-					form,
-					domain: &domain[domain.len() - domain_len..],
-				};
+		}
+		self.verdict(self.best_match(&ip.to_string(), None, rtype, client))
+	}
+
+	/// what to do about a query that `best` is the winning rule for.
+	fn verdict(&self, best: Option<Precedence<'_>>) -> Verdict {
+		let id = match best.map(|best| best.hit) {
+			None => return Verdict::Allow { rule: None },
+			Some(Hit::Plain(rule)) => {
 				return Verdict::Block(MatchInfo {
-					list_id,
+					list_id: rule.list_id,
 					rule: rule.raw(),
 				});
 			}
-			Hit::Special(id) => id,
+			Some(Hit::Special(id)) => id,
 		};
 		let SpecialRule { list_id, rule, .. } = &self.special[id as usize];
 		let info = MatchInfo {
