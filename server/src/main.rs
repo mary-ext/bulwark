@@ -1,9 +1,5 @@
 //! Bulwark DNS and HTTP server.
 
-// the query path is allocation-heavy and frees log entries across threads. tuned in `.cargo/config.toml`.
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +15,24 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 /// answering while a request to the web UI takes longer.
 const WORKER_THREADS: usize = 2;
 
+/// makes glibc return the memory of large allocations, such as a replaced filter, as soon as they are
+/// freed. by default it learns to keep them, and gives threads separate heaps that each hold on to more.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tune_allocator() {
+	const LARGE_ALLOCATION: libc::c_int = 128 * 1024;
+	for (parameter, value) in [
+		(libc::M_ARENA_MAX, 1),
+		(libc::M_MMAP_THRESHOLD, LARGE_ALLOCATION),
+		(libc::M_TRIM_THRESHOLD, LARGE_ALLOCATION),
+	] {
+		// SAFETY: these parameters may be set to any value at any time.
+		unsafe { libc::mallopt(parameter, value) };
+	}
+}
+
 fn main() -> anyhow::Result<()> {
+	#[cfg(all(target_os = "linux", target_env = "gnu"))]
+	tune_allocator();
 	tokio::runtime::Builder::new_multi_thread()
 		.worker_threads(WORKER_THREADS)
 		.enable_all()

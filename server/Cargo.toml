@@ -33,8 +33,6 @@ hmac.workspace = true
 sha2.workspace = true
 rand.workspace = true
 mime_guess = "2"
-# server allocator.
-tikv-jemallocator = "0.8"
 
 [dev-dependencies]
 # reference codec for mock servers.
@@ -59,6 +57,10 @@ http = "1"
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
 bytes.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+# allocator settings.
+libc = "0.2"
 
 [lints]
 workspace = true

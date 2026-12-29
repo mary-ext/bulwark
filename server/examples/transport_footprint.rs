@@ -10,9 +10,6 @@ use mocks::{build_pool, env_usize, generate_certs, query, report, spawn_mock, TR
 
 mod mocks;
 
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-
 fn rss_bytes() -> u64 {
 	let Ok(statm) = std::fs::read_to_string("/proc/self/statm") else {
 		return 0;

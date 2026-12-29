@@ -25,10 +25,6 @@ tempfile = "3"
 # reference codec for mock servers.
 hickory-proto.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
-# statsprobe only: match the server's global allocator so the measured retained
-# heap reflects production (glibc malloc retains freed memory very differently).
-tikv-jemallocator = "0.8"
-tikv-jemalloc-ctl = { version = "0.8", features = ["stats"] }
 
 [lints]
 workspace = true

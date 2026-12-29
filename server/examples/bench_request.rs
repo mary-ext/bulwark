@@ -4,9 +4,6 @@
 //! scenario, and `BENCH_LISTS` takes comma-separated filter-list files to use instead of a synthetic
 //! list.
 
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
