@@ -113,8 +113,6 @@ export type ServerConfig = {
     dns_bind?: string[];
     /** address to serve the web UI + API on. */
     http_bind?: string;
-    /** per-client query rate limit (queries/sec); 0 disables. */
-    ratelimit?: number;
 };
 export type StatsConfig = {
     /** whether statistics are collected. */

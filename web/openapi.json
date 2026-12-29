@@ -2013,12 +2013,6 @@
           "http_bind": {
             "type": "string",
             "description": "address to serve the web UI + API on."
-          },
-          "ratelimit": {
-            "type": "integer",
-            "format": "int32",
-            "description": "per-client query rate limit (queries/sec); 0 disables.",
-            "minimum": 0
           }
         }
       },

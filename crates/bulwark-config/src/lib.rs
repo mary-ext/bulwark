@@ -100,9 +100,6 @@ pub struct ServerConfig {
 	#[serde(default = "default_http_bind")]
 	#[schema(value_type = String)]
 	pub http_bind: SocketAddr,
-	/// per-client query rate limit (queries/sec); 0 disables.
-	#[serde(default)]
-	pub ratelimit: u32,
 }
 
 impl Default for ServerConfig {
@@ -110,7 +107,6 @@ impl Default for ServerConfig {
 		Self {
 			dns_bind: default_dns_bind(),
 			http_bind: default_http_bind(),
-			ratelimit: 0,
 		}
 	}
 }
@@ -590,12 +586,11 @@ mod tests {
 	}
 
 	#[test]
-	fn removed_sections_are_ignored() {
-		let yaml = "version: 1\nupstream_log:\n  enabled: true\n  retention_days: 7\n";
+	fn removed_settings_are_ignored() {
+		let yaml = "version: 1\nserver:\n  ratelimit: 5\nupstream_log:\n  enabled: true\n";
 		let cfg: Config = serde_yaml::from_str(yaml).unwrap();
-		assert!(!serde_yaml::to_string(&cfg)
-			.unwrap()
-			.contains("upstream_log"));
+		let saved = serde_yaml::to_string(&cfg).unwrap();
+		assert!(!saved.contains("upstream_log") && !saved.contains("ratelimit"));
 	}
 
 	#[test]

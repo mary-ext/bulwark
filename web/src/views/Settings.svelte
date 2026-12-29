@@ -258,7 +258,7 @@
 						(changes to binds need a restart)
 					</span>
 				</div>
-				<div class="grid cols-3">
+				<div class="grid cols-2">
 					<Field label="DNS bind (comma-separated)" htmlFor="sv-dns">
 						<input
 							id="sv-dns"
@@ -269,9 +269,6 @@
 					</Field>
 					<Field label="HTTP bind" htmlFor="sv-http">
 						<input id="sv-http" class="mono" bind:value={server.http_bind} />
-					</Field>
-					<Field label="Rate limit (qps/client, 0 = off)" htmlFor="sv-ratelimit">
-						<input id="sv-ratelimit" type="number" min="0" bind:value={server.ratelimit} />
 					</Field>
 				</div>
 				<div style="margin-top:var(--sp-4)">
