@@ -48,6 +48,10 @@ fn encode_udp(resp: &Message, max: usize) -> Vec<u8> {
 }
 
 /// bind UDP + TCP on every address and spawn their serve loops.
+///
+/// # Errors
+///
+/// returns the first bind failure; listeners already spawned keep running.
 pub async fn spawn(engine: Arc<Engine>, binds: &[SocketAddr]) -> io::Result<Vec<JoinHandle<()>>> {
 	let mut handles = Vec::new();
 	for &addr in binds {

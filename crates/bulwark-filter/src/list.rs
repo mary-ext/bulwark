@@ -11,7 +11,9 @@ use crate::rule::{Action, BuildRule, Pattern};
 /// per-list statistics gathered while compiling.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ListStats {
+	/// id passed to [`Compiler::add_list`].
 	pub list_id: u32,
+	/// display name passed to [`Compiler::add_list`].
 	pub name: String,
 	/// total non-empty, non-comment lines that produced rules.
 	pub rules: usize,
@@ -31,6 +33,7 @@ pub struct Compiler {
 }
 
 impl Compiler {
+	/// creates a compiler with no rules.
 	pub fn new() -> Self {
 		Self::default()
 	}

@@ -68,23 +68,31 @@ impl DnsTypeFilter {
 /// one entry of a `$client=` or `$ctag=` filter.
 #[derive(Debug, Clone)]
 pub enum ClientMatch {
+	/// a single address.
 	Ip(std::net::IpAddr),
+	/// a CIDR range.
 	Net(IpNet),
+	/// a configured client name.
 	Name(String),
 }
 
 /// a `$client=` filter (IPs, CIDRs, or client names), with `~` negation.
 #[derive(Debug, Clone, Default)]
 pub struct ClientFilter {
+	/// entries the rule applies to; empty means "any".
 	pub include: Vec<ClientMatch>,
+	/// entries the rule does not apply to; takes precedence over `include`.
 	pub exclude: Vec<ClientMatch>,
 }
 
 /// information about the client issuing a query, used for `$client`/`$ctag`.
 #[derive(Debug, Clone, Default)]
 pub struct ClientInfo<'a> {
+	/// source address.
 	pub ip: Option<std::net::IpAddr>,
+	/// configured name.
 	pub name: Option<&'a str>,
+	/// configured tags.
 	pub tags: &'a [String],
 }
 
@@ -97,6 +105,7 @@ impl ClientFilter {
 		}
 	}
 
+	/// whether the filter applies to `client`.
 	pub fn matches(&self, client: &ClientInfo<'_>) -> bool {
 		if self.exclude.iter().any(|m| Self::entry_matches(m, client)) {
 			return false;
@@ -111,11 +120,14 @@ impl ClientFilter {
 /// a `$ctag=` filter on client tags, with `~` negation.
 #[derive(Debug, Clone, Default)]
 pub struct CtagFilter {
+	/// tags the rule applies to; empty means "any".
 	pub include: Vec<String>,
+	/// tags the rule does not apply to; takes precedence over `include`.
 	pub exclude: Vec<String>,
 }
 
 impl CtagFilter {
+	/// whether the filter applies to a client with `tags`.
 	pub fn matches(&self, tags: &[String]) -> bool {
 		let has = |t: &String| tags.iter().any(|x| x == t);
 		if self.exclude.iter().any(has) {
@@ -155,21 +167,30 @@ pub enum RewriteData {
 /// response codes expressible via `$dnsrewrite=`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RewriteRcode {
+	/// NOERROR, answering with no records.
 	NoError,
+	/// NXDOMAIN.
 	NxDomain,
+	/// REFUSED.
 	Refused,
+	/// SERVFAIL.
 	ServFail,
 }
 
 /// optional DNS rule modifiers.
 #[derive(Debug, Clone, Default)]
 pub struct RuleMods {
+	/// `$important`, outranking rules without it.
 	pub important: bool,
+	/// `$dnstype=` record type filter.
 	pub dnstype: Option<DnsTypeFilter>,
+	/// `$client=` filter.
 	pub client: Option<ClientFilter>,
+	/// `$ctag=` filter.
 	pub ctag: Option<CtagFilter>,
 	/// `$denyallow=` domains excluded from this (blocking) rule.
 	pub denyallow: Vec<String>,
+	/// `$dnsrewrite=` answer; set only on rewrite rules.
 	pub rewrite: Option<RewriteData>,
 }
 
@@ -194,7 +215,9 @@ pub struct Rule {
 	pub list_id: u32,
 	/// the original source line, kept for display & logging.
 	pub raw: String,
+	/// what to do on a match.
 	pub action: Action,
+	/// which query names match.
 	pub pattern: Pattern,
 	/// optional DNS modifiers; `None` for the common plain-block rule.
 	pub mods: Option<Box<RuleMods>>,
@@ -203,6 +226,7 @@ pub struct Rule {
 /// rule plus build-only metadata.
 #[derive(Debug, Clone)]
 pub struct BuildRule {
+	/// the parsed rule.
 	pub rule: Rule,
 	/// `$badfilter` — this rule disables a matching rule rather than acting.
 	pub badfilter: bool,

@@ -23,10 +23,14 @@ use crate::plain::{TcpTransport, UdpTransport};
 use crate::spec::{Host, TransportKind, UpstreamSpec};
 use crate::transport::{normalize_upstream_edns, QueryKey, Transport};
 
+// #region settings
+
 /// one configured upstream as seen by the pool.
 #[derive(Debug, Clone)]
 pub struct PoolEntry {
+	/// upstream spec, as accepted by [`UpstreamSpec::parse`].
 	pub spec: String,
+	/// display name; defaults to the spec.
 	pub name: Option<String>,
 }
 
@@ -50,6 +54,10 @@ impl Default for PoolSettings {
 		}
 	}
 }
+
+// #endregion
+
+// #region tuning
 
 /// probe cadence for healthy upstreams.
 const PROBE_WINDOW: Duration = Duration::from_secs(300);
@@ -100,6 +108,10 @@ fn ewma(samples: u64, prev_ms: f64, sample_ms: f64, alpha: f64) -> f64 {
 		alpha * sample_ms + (1.0 - alpha) * prev_ms
 	}
 }
+
+// #endregion
+
+// #region upstream
 
 #[derive(Debug, Clone, Default)]
 struct Health {
@@ -172,7 +184,9 @@ fn held_position(ranked: &[(Rank, Arc<Upstream>)], incumbent: &Arc<Upstream>) ->
 
 /// a single upstream and its live health.
 pub struct Upstream {
+	/// parsed upstream spec.
 	pub spec: UpstreamSpec,
+	/// display name.
 	pub name: String,
 	transport: Box<dyn Transport>,
 	health: Mutex<Health>,
@@ -272,6 +286,8 @@ impl Upstream {
 	pub(crate) fn set_recent_failure_for_test(&self) {
 		self.health.lock().consecutive_failures = 1;
 	}
+
+	/// returns a snapshot of the upstream's health.
 	pub fn stat(&self) -> UpstreamStat {
 		let h = self.health.lock();
 		UpstreamStat {
@@ -288,25 +304,41 @@ impl Upstream {
 	}
 }
 
+/// snapshot of an upstream's health.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpstreamStat {
 	/// protocol used to reach the upstream.
 	pub kind: TransportKind,
 	/// upstream spec as configured.
 	pub spec: String,
+	/// display name.
 	pub name: String,
 	/// whether the upstream is considered healthy.
 	pub up: bool,
+	/// smoothed probe latency in milliseconds; `None` until probed.
 	pub avg_rtt_ms: Option<f64>,
+	/// latency of the latest live query in milliseconds.
 	pub last_rtt_ms: Option<f64>,
+	/// live queries sent, excluding probes.
 	pub total_queries: u64,
+	/// live queries that failed.
 	pub total_failures: u64,
+	/// latest failure, cleared on recovery.
 	pub last_error: Option<String>,
 }
+
+// #endregion
+
+// #region pool
+
+/// an upstream's answer to a query.
 #[derive(Debug, Clone)]
 pub struct Resolved {
+	/// the response, carrying the query's transaction id.
 	pub message: Message,
+	/// display name of the answering upstream.
 	pub upstream: String,
+	/// round-trip time in milliseconds.
 	pub rtt_ms: f64,
 }
 
@@ -321,6 +353,8 @@ impl Drop for InflightGuard<'_> {
 		self.map.lock().remove(&self.key);
 	}
 }
+
+/// ranked set of upstreams with failover and request coalescing.
 pub struct UpstreamPool {
 	upstreams: Vec<Arc<Upstream>>,
 	inflight: Mutex<HashMap<QueryKey, ResolveFuture>>,
@@ -339,6 +373,11 @@ impl Drop for UpstreamPool {
 }
 
 impl UpstreamPool {
+	/// builds a pool without probing it; see [`start_probing`](Self::start_probing).
+	///
+	/// # Errors
+	///
+	/// returns an error if a spec is invalid or a plain-DNS hostname does not resolve.
 	pub async fn build(entries: &[PoolEntry], settings: PoolSettings) -> Result<Self> {
 		let bootstrap: SharedBootstrap = Arc::new(Bootstrap::new(settings.bootstrap.clone()));
 		let mut upstreams = Vec::new();
@@ -364,17 +403,22 @@ impl UpstreamPool {
 		})
 	}
 
+	/// whether no upstreams are configured.
 	pub fn is_empty(&self) -> bool {
 		self.upstreams.is_empty()
 	}
 
+	/// the upstreams in configuration order.
 	pub fn upstreams(&self) -> &[Arc<Upstream>] {
 		&self.upstreams
 	}
+
+	/// returns a snapshot of every upstream's health.
 	pub fn stats(&self) -> Vec<UpstreamStat> {
 		self.upstreams.iter().map(|u| u.stat()).collect()
 	}
 
+	/// the resolver used for encrypted upstreams' hostnames.
 	pub fn bootstrap(&self) -> &SharedBootstrap {
 		&self.bootstrap
 	}
@@ -413,6 +457,12 @@ impl UpstreamPool {
 			.collect()
 	}
 
+	/// resolves a query through the best healthy upstream, failing over in rank order and joining
+	/// any identical query already in flight.
+	///
+	/// # Errors
+	///
+	/// returns an error if the query has no question, the pool is empty, or every attempt fails.
 	pub async fn resolve(&self, query: &Message) -> Result<Resolved> {
 		if self.upstreams.is_empty() {
 			return Err(UpstreamError::NoUpstreams);
@@ -470,6 +520,8 @@ impl UpstreamPool {
 			.await;
 		}
 	}
+
+	/// starts background health probes, which stop when the pool is dropped.
 	pub fn start_probing(&mut self) {
 		for up in &self.upstreams {
 			up.schedule_initial_probe();
@@ -481,6 +533,8 @@ impl UpstreamPool {
 			self.probe_tasks.push(tokio::spawn(task));
 		}
 	}
+
+	/// copies health from the upstreams in `old` that share an endpoint with this pool's.
 	pub fn adopt_health_from(&self, old: &UpstreamPool) {
 		let prior: HashMap<String, &Arc<Upstream>> = old
 			.upstreams
@@ -495,6 +549,11 @@ impl UpstreamPool {
 		}
 	}
 }
+
+// #endregion
+
+// #region probing
+
 async fn probe_loop(up: Arc<Upstream>, timeout: Duration, alpha: f64) {
 	let query = probe_query();
 	loop {
@@ -551,6 +610,11 @@ fn answered(resp: &Message) -> bool {
 fn rcode_err(resp: &Message) -> UpstreamError {
 	UpstreamError::Rcode(format!("{:?}", resp.metadata.response_code))
 }
+
+// #endregion
+
+// #region resolution
+
 /// each attempt gets a full timeout and may overrun the failover budget by that much.
 /// only transport failures mark an upstream down here; error rcodes may be query-specific.
 async fn resolve_sequential(
@@ -598,6 +662,11 @@ async fn resolve_sequential(
 	}
 	Err(Arc::new(UpstreamError::AllFailed(Box::new(last))))
 }
+
+// #endregion
+
+// #region transports
+
 pub(crate) async fn make_transport(
 	spec: &UpstreamSpec,
 	bootstrap: SharedBootstrap,
@@ -663,6 +732,8 @@ pub async fn test_spec(
 	let (_, rtt) = timed_query(&*transport, &msg, timeout).await?;
 	Ok(rtt)
 }
+
+// #endregion
 
 #[cfg(test)]
 mod backoff_tests {

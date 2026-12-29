@@ -11,14 +11,20 @@ use crate::error::UpstreamError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TransportKind {
+	/// plain DNS over UDP, with TCP fallback.
 	Udp,
+	/// plain DNS over TCP.
 	Tcp,
+	/// DNS-over-TLS.
 	Tls,
+	/// DNS-over-HTTPS.
 	Https,
+	/// DNS-over-QUIC.
 	Quic,
 }
 
 impl TransportKind {
+	/// port used when a spec omits one.
 	pub fn default_port(self) -> u16 {
 		match self {
 			TransportKind::Udp | TransportKind::Tcp => 53,
@@ -27,6 +33,7 @@ impl TransportKind {
 		}
 	}
 
+	/// lowercase label, also the spec's URL scheme.
 	pub fn as_str(self) -> &'static str {
 		match self {
 			TransportKind::Udp => "udp",
@@ -52,11 +59,14 @@ impl TransportKind {
 /// where the host part of a spec points.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Host {
+	/// a literal address.
 	Ip(IpAddr),
+	/// a hostname to resolve through bootstrap.
 	Name(String),
 }
 
 impl Host {
+	/// returns the address if the host is a literal.
 	pub fn as_ip(&self) -> Option<IpAddr> {
 		match self {
 			Host::Ip(ip) => Some(*ip),
@@ -77,8 +87,11 @@ impl fmt::Display for Host {
 /// a fully-parsed upstream specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamSpec {
+	/// protocol to use.
 	pub kind: TransportKind,
+	/// server address or hostname.
 	pub host: Host,
+	/// server port.
 	pub port: u16,
 	/// HTTP path for DoH (e.g. `/dns-query`).
 	pub path: String,
@@ -90,6 +103,10 @@ pub struct UpstreamSpec {
 
 impl UpstreamSpec {
 	/// parse a spec string.
+	///
+	/// # Errors
+	///
+	/// returns [`UpstreamError::InvalidSpec`] if the scheme, address, or port is malformed.
 	pub fn parse(input: &str) -> Result<Self, UpstreamError> {
 		let s = input.trim();
 		if s.is_empty() {

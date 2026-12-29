@@ -16,6 +16,19 @@ license = "MIT"
 authors = ["Bulwark contributors"]
 repository = "https://github.com/mary-ext/bulwark"
 
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+cast_lossless = "warn"
+fn_params_excessive_bools = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+uninlined_format_args = "warn"
+wildcard_imports = "warn"
+
 [workspace.dependencies]
 # internal crates
 bulwark-filter = { path = "crates/bulwark-filter" }

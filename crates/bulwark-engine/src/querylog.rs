@@ -39,10 +39,13 @@ pub enum QueryAction {
 /// one logged query.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryLogEntry {
+	/// row id assigned by the store; 0 until stored.
 	pub id: u64,
 	/// Unix epoch milliseconds.
 	pub time_ms: i64,
+	/// source address, or empty when anonymized.
 	pub client_ip: String,
+	/// queried name in its wire case.
 	pub question: String,
 	/// record type label.
 	pub qtype: Cow<'static, str>,
@@ -55,6 +58,7 @@ pub struct QueryLogEntry {
 	pub rcode: Cow<'static, str>,
 	/// short answer summaries, such as `A 1.2.3.4`.
 	pub answers: Arc<[String]>,
+	/// whole-query processing time in milliseconds.
 	pub elapsed_ms: f64,
 }
 
@@ -75,6 +79,7 @@ impl QueryLogEntry {
 		}
 	}
 
+	/// whether the query was blocked.
 	pub fn is_blocked(&self) -> bool {
 		matches!(self.action, QueryAction::Blocked { .. }) && !self.allowlisted
 	}
@@ -125,6 +130,7 @@ pub struct LogFilter {
 /// a page of log results.
 #[derive(Debug, Serialize)]
 pub struct LogPage {
+	/// entries on this page, newest first.
 	pub entries: Vec<QueryLogEntry>,
 	/// total entries matching the filter (across all pages), for pagination.
 	pub total: usize,
@@ -180,6 +186,7 @@ impl QueryLog {
 		self.anonymize.store(settings.anonymize, Ordering::Relaxed);
 	}
 
+	/// whether entries are forwarded to the writer.
 	pub fn is_enabled(&self) -> bool {
 		self.enabled.load(Ordering::Relaxed)
 	}

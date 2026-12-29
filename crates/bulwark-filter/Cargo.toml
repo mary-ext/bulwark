@@ -21,3 +21,6 @@ tikv-jemallocator = "0.6"
 fst = "0.4"
 # allocator telemetry.
 tikv-jemalloc-ctl = "0.6"
+
+[lints]
+workspace = true

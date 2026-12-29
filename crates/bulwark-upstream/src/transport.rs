@@ -50,7 +50,9 @@ pub trait Transport: Send + Sync {
 pub struct QueryKey {
 	/// lowercased, dot-terminated query name.
 	pub name: String,
+	/// queried record type.
 	pub rtype: RecordType,
+	/// queried class.
 	pub class: DNSClass,
 	/// EDNS DNSSEC-OK bit.
 	pub dnssec_ok: bool,
@@ -99,12 +101,20 @@ pub fn normalize_upstream_edns(mut msg: Message) -> Message {
 }
 
 /// encode a DNS message to wire format.
+///
+/// # Errors
+///
+/// returns [`UpstreamError::Proto`] if the message cannot be encoded.
 pub fn encode(msg: &Message) -> Result<Vec<u8>> {
 	msg.to_vec()
 		.map_err(|e| UpstreamError::Proto(e.to_string()))
 }
 
 /// decode a DNS message from wire format.
+///
+/// # Errors
+///
+/// returns [`UpstreamError::Proto`] if the bytes are not a valid message.
 pub fn decode(bytes: &[u8]) -> Result<Message> {
 	Message::from_vec(bytes).map_err(|e| UpstreamError::Proto(e.to_string()))
 }

@@ -46,6 +46,7 @@ pub fn tokenize_query(name: &str) -> Vec<u32> {
 	tokens
 }
 
+/// appends the hash of `run` to `tokens` unless the run is too short to index.
 fn push_run(tokens: &mut Vec<u32>, run: &[u8]) {
 	if run.len() >= MIN_TOKEN_LEN {
 		tokens.push(fast_hash(run));

@@ -5,6 +5,8 @@ use std::hash::{Hash, Hasher};
 
 use crate::rule::{Action, BuildRule, ClientInfo, Pattern, RewriteData, Rule, RuleMods};
 
+// #region records
+
 /// pass-through hasher for pre-hashed integer keys.
 #[derive(Default)]
 struct IdentityHasher(u64);
@@ -63,6 +65,10 @@ struct RuleRecord {
 	mods_idx: u32,
 }
 
+// #endregion
+
+// #region verdicts
+
 /// where a matching rule came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchInfo {
@@ -94,10 +100,15 @@ pub enum Verdict {
 }
 
 impl Verdict {
+	/// whether the query should be blocked.
 	pub fn is_blocked(&self) -> bool {
 		matches!(self, Verdict::Block(_))
 	}
 }
+
+// #endregion
+
+// #region indexes
 
 /// maps domain hashes to ranges in a flat rule-id vector.
 #[derive(Debug, Default)]
@@ -238,6 +249,10 @@ fn build_scan_group(
 		fallback_individual,
 	}
 }
+
+// #endregion
+
+// #region engine
 
 /// a compiled, read-only set of filtering rules.
 #[derive(Debug, Default)]
@@ -479,6 +494,7 @@ impl FilterEngine {
 		self.rules.len()
 	}
 
+	/// whether there are no active rules.
 	pub fn is_empty(&self) -> bool {
 		self.rules.is_empty()
 	}
@@ -616,6 +632,11 @@ impl FilterEngine {
 
 	/// match a query. `domain` is normalised (lowercased, no trailing dot);
 	/// `rtype` is the uppercase record type (e.g. `"A"`, `"AAAA"`).
+	///
+	/// # Panics
+	///
+	/// panics if a rewrite rule carries no rewrite data, which [`crate::parser::parse_line`] never
+	/// produces.
 	pub fn check(&self, domain: &str, rtype: &str, client: &ClientInfo<'_>) -> Verdict {
 		let domain_owned;
 		let domain = if domain.bytes().any(|b| b.is_ascii_uppercase()) || domain.ends_with('.') {
@@ -676,3 +697,5 @@ impl FilterEngine {
 		}
 	}
 }
+
+// #endregion

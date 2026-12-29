@@ -163,6 +163,7 @@ pub struct UdpTransport {
 }
 
 impl UdpTransport {
+	/// creates a transport that connects on first use.
 	pub fn new(addr: SocketAddr) -> Self {
 		Self {
 			desc: format!("udp://{addr}"),
@@ -257,6 +258,7 @@ pub struct TcpTransport {
 }
 
 impl TcpTransport {
+	/// creates a transport that opens a connection per query.
 	pub fn new(addr: SocketAddr) -> Self {
 		Self {
 			desc: format!("tcp://{addr}"),

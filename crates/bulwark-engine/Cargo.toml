@@ -31,3 +31,6 @@ tokio = { workspace = true, features = ["full", "test-util"] }
 # heap reflects production (glibc malloc retains freed memory very differently).
 tikv-jemallocator = "0.6"
 tikv-jemalloc-ctl = { version = "0.6", features = ["stats"] }
+
+[lints]
+workspace = true

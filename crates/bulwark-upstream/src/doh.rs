@@ -44,6 +44,7 @@ enum H3Mode {
 	Auto { until: Mutex<Option<Instant>> },
 }
 
+/// DNS-over-HTTPS transport, upgrading to HTTP/3 when the server advertises it.
 pub struct DohTransport {
 	spec: UpstreamSpec,
 	bootstrap: SharedBootstrap,
@@ -59,6 +60,7 @@ pub struct DohTransport {
 }
 
 impl DohTransport {
+	/// creates a transport that connects on first use.
 	pub fn new(spec: UpstreamSpec, bootstrap: SharedBootstrap) -> Self {
 		let url = format!("https://{}:{}{}", spec.server_name(), spec.port, spec.path);
 		let h3 = if spec.force_http3 {

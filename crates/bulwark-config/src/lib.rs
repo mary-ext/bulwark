@@ -14,15 +14,25 @@ use defaults::{
 	default_stats_days, default_upstreams, five, one, ten,
 };
 
+// #region errors
+
+/// failure to load, validate, or save the configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+	/// the config file could not be read or written.
 	#[error("i/o error: {0}")]
 	Io(#[from] std::io::Error),
+	/// the config file is not valid YAML or does not fit the schema.
 	#[error("yaml error: {0}")]
 	Yaml(#[from] serde_yaml::Error),
+	/// a value violates a configuration invariant.
 	#[error("invalid config: {0}")]
 	Invalid(String),
 }
+
+// #endregion
+
+// #region schema
 
 /// current on-disk schema version.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -30,24 +40,34 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// root configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Config {
+	/// on-disk schema version.
 	#[serde(default = "one")]
 	pub version: u32,
+	/// listen addresses.
 	#[serde(default)]
 	pub server: ServerConfig,
+	/// upstream resolvers.
 	#[serde(default)]
 	pub upstreams: UpstreamsConfig,
+	/// response cache.
 	#[serde(default)]
 	pub cache: CacheConfig,
+	/// blocking and rewriting.
 	#[serde(default)]
 	pub filtering: FilteringConfig,
+	/// named clients.
 	#[serde(default)]
 	pub clients: Vec<ClientConfig>,
+	/// query-log collection and retention.
 	#[serde(default)]
 	pub query_log: QueryLogConfig,
+	/// statistics collection and retention.
 	#[serde(default)]
 	pub stats: StatsConfig,
+	/// privacy settings.
 	#[serde(default)]
 	pub privacy: PrivacyConfig,
+	/// admin credentials.
 	#[serde(default)]
 	pub auth: AuthConfig,
 }
@@ -69,6 +89,7 @@ impl Default for Config {
 	}
 }
 
+/// listener settings.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ServerConfig {
 	/// addresses to serve plain DNS on (UDP + TCP).
@@ -94,6 +115,7 @@ impl Default for ServerConfig {
 	}
 }
 
+/// upstream resolver settings.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct UpstreamsConfig {
 	/// upstream specs, one per line. blank and `#`-prefixed lines are ignored.
@@ -164,8 +186,10 @@ where
 	})
 }
 
+/// response cache settings.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CacheConfig {
+	/// whether responses are cached.
 	#[serde(default = "btrue")]
 	pub enabled: bool,
 	/// maximum number of cached entries.
@@ -211,37 +235,48 @@ pub enum BlockingMode {
 	NoData,
 }
 
+/// a subscribed or locally managed filter list.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct FilterListConfig {
+	/// stable id, also naming the list's file on disk.
 	pub id: u32,
+	/// display name.
 	pub name: String,
 	/// remote URL to fetch; if absent the list is managed purely in the UI.
 	#[serde(default)]
 	pub url: Option<String>,
+	/// whether the list's rules are applied.
 	#[serde(default = "btrue")]
 	pub enabled: bool,
 	/// cached metadata (updated by the server; persisted for the UI).
 	#[serde(default)]
 	pub rule_count: usize,
+	/// when the text was last fetched, in Unix epoch milliseconds.
 	#[serde(default)]
 	pub last_updated: Option<i64>,
 }
 
+/// filtering settings, lists, and custom rules.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct FilteringConfig {
+	/// whether filtering applies at all.
 	#[serde(default = "btrue")]
 	pub enabled: bool,
+	/// how blocked queries are answered.
 	#[serde(default)]
 	pub blocking_mode: BlockingMode,
+	/// a answer for blocked queries in `custom_ip` mode.
 	#[serde(default = "default_block_ipv4")]
 	#[schema(value_type = String)]
 	pub custom_block_ipv4: std::net::Ipv4Addr,
+	/// AAAA answer for blocked queries in `custom_ip` mode.
 	#[serde(default = "default_block_ipv6")]
 	#[schema(value_type = String)]
 	pub custom_block_ipv6: std::net::Ipv6Addr,
 	/// TTL (seconds) for synthesized blocked responses.
 	#[serde(default = "ten")]
 	pub blocked_ttl_secs: u32,
+	/// filter lists.
 	#[serde(default)]
 	pub lists: Vec<FilterListConfig>,
 	/// user-authored custom rules (one rule per line).
@@ -263,15 +298,18 @@ impl Default for FilteringConfig {
 	}
 }
 
+/// a named client and its policy.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ClientConfig {
 	/// stable, server-assigned identifier. used as the resource key in the API.
 	#[serde(default)]
 	pub id: String,
+	/// display name.
 	pub name: String,
 	/// identifiers: IP addresses or CIDR ranges.
 	#[serde(default)]
 	pub ids: Vec<String>,
+	/// tags matched by `$ctag` rules.
 	#[serde(default)]
 	pub tags: Vec<String>,
 	/// whether filtering applies to this client.
@@ -279,8 +317,10 @@ pub struct ClientConfig {
 	pub filtering_enabled: bool,
 }
 
+/// query-log settings.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct QueryLogConfig {
+	/// whether queries are logged.
 	#[serde(default = "btrue")]
 	pub enabled: bool,
 	/// persist the query log to disk so it survives restarts. when off, the log
@@ -312,8 +352,10 @@ pub struct PrivacyConfig {
 	pub anonymize_client_ips: bool,
 }
 
+/// statistics settings.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct StatsConfig {
+	/// whether statistics are collected.
 	#[serde(default = "btrue")]
 	pub enabled: bool,
 	/// persist statistics to disk so they survive restarts.
@@ -335,6 +377,7 @@ impl Default for StatsConfig {
 	}
 }
 
+/// admin account and session secrets.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AuthConfig {
 	/// admin username.
@@ -355,8 +398,16 @@ impl AuthConfig {
 	}
 }
 
+// #endregion
+
+// #region persistence and validation
+
 impl Config {
 	/// load config from a YAML file, or return defaults if it doesn't exist.
+	///
+	/// # Errors
+	///
+	/// returns an error if the file exists but cannot be read, parsed, or validated.
 	pub fn load_or_default(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
 		let path = path.as_ref();
 		if !path.exists() {
@@ -376,6 +427,10 @@ impl Config {
 	}
 
 	/// persist config to a YAML file atomically (write temp + rename).
+	///
+	/// # Errors
+	///
+	/// returns an error if serialization or any filesystem operation fails.
 	pub fn save(&self, path: impl AsRef<Path>) -> Result<(), ConfigError> {
 		let path = path.as_ref();
 		if let Some(parent) = path.parent() {
@@ -397,6 +452,10 @@ impl Config {
 	}
 
 	/// validates configuration invariants.
+	///
+	/// # Errors
+	///
+	/// returns [`ConfigError::Invalid`] naming the first violated invariant.
 	pub fn validate(&self) -> Result<(), ConfigError> {
 		if self.server.dns_bind.is_empty() {
 			return Err(ConfigError::Invalid(
@@ -427,6 +486,8 @@ impl Config {
 			.map_or(1, |m| m + 1)
 	}
 }
+
+// #endregion
 
 #[cfg(test)]
 mod tests {

@@ -17,10 +17,13 @@ struct ClientEntry {
 /// client settings resolved for a request.
 #[derive(Debug, Clone)]
 pub struct ResolvedClient {
+	/// source address of the request.
 	pub ip: IpAddr,
 	/// friendly name, if the IP matched a configured client.
 	pub name: Option<Arc<str>>,
+	/// tags matched by `$ctag` rules.
 	pub tags: Arc<[String]>,
+	/// whether filtering applies to this client.
 	pub filtering_enabled: bool,
 }
 

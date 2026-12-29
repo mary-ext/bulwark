@@ -21,11 +21,15 @@ use crate::auth::SessionSigner;
 /// filesystem layout under the data directory.
 #[derive(Debug, Clone)]
 pub struct Paths {
+	/// root of the layout.
 	pub data_dir: PathBuf,
+	/// YAML configuration.
 	pub config: PathBuf,
+	/// stored filter-list text.
 	pub lists_dir: PathBuf,
 	/// disk-backed query-log database (SQLite via Turso).
 	pub querylog_db: PathBuf,
+	/// statistics snapshot.
 	pub stats: PathBuf,
 	/// DNS cache snapshot, restored on startup to warm the cache (see
 	/// [`crate::persist::load_cache`]).
@@ -33,6 +37,7 @@ pub struct Paths {
 }
 
 impl Paths {
+	/// lays out paths under `data_dir`.
 	pub fn new(data_dir: PathBuf) -> Self {
 		Self {
 			config: data_dir.join("config.yaml"),
@@ -44,6 +49,7 @@ impl Paths {
 		}
 	}
 
+	/// path of a filter list's stored text.
 	pub fn list_file(&self, id: u32) -> PathBuf {
 		self.lists_dir.join(format!("{id}.txt"))
 	}
@@ -52,9 +58,13 @@ impl Paths {
 /// application state shared by all HTTP handlers.
 #[derive(Clone)]
 pub struct AppState {
+	/// the DNS engine.
 	pub engine: Arc<Engine>,
+	/// current configuration.
 	pub config: Arc<RwLock<Config>>,
+	/// filesystem layout.
 	pub paths: Arc<Paths>,
+	/// session token signer.
 	pub sessions: Arc<SessionSigner>,
 	/// disk-backed query log.
 	pub store: Arc<crate::store::QueryStore>,
@@ -93,6 +103,10 @@ pub fn compile_filters(cfg: &Config, paths: &Paths) -> (FilterEngine, Vec<(u32, 
 }
 
 /// builds the enabled upstream pool, preserving compatible prior health.
+///
+/// # Errors
+///
+/// returns an error if an upstream spec is invalid or its hostname does not resolve.
 pub async fn build_pool(cfg: &Config, prev: Option<&UpstreamPool>) -> anyhow::Result<UpstreamPool> {
 	let entries: Vec<PoolEntry> = cfg
 		.upstreams
@@ -118,6 +132,10 @@ pub async fn build_pool(cfg: &Config, prev: Option<&UpstreamPool>) -> anyhow::Re
 }
 
 /// builds engine state, optionally preserving prior pool health.
+///
+/// # Errors
+///
+/// returns an error if the upstream pool cannot be built.
 pub async fn build_engine_state(
 	cfg: &Config,
 	paths: &Paths,
@@ -164,6 +182,10 @@ fn stats_settings(cfg: &Config) -> StatsSettings {
 }
 
 /// build the engine + cache/log/stats at startup from config.
+///
+/// # Errors
+///
+/// returns an error if the upstream pool cannot be built.
 pub async fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Engine>> {
 	let state = build_engine_state(cfg, paths, None).await?;
 	let cache = Arc::new(DnsCache::new(cache_settings(cfg)));
@@ -174,6 +196,11 @@ pub async fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Eng
 }
 
 /// validate, persist, and hot-apply a new configuration.
+///
+/// # Errors
+///
+/// returns an error, leaving the live configuration unchanged, if validation, building the pool, or
+/// saving fails.
 pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Result<()> {
 	new_cfg.upstreams.normalize();
 	new_cfg.validate().context("config validation")?;
@@ -204,6 +231,10 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 }
 
 /// ensure the data directory and lists subdirectory exist.
+///
+/// # Errors
+///
+/// returns an error if a directory cannot be created.
 pub fn ensure_dirs(paths: &Paths) -> anyhow::Result<()> {
 	std::fs::create_dir_all(&paths.data_dir)
 		.with_context(|| format!("creating data dir {}", paths.data_dir.display()))?;
@@ -240,6 +271,10 @@ pub fn apply_env_overrides(cfg: &mut Config) {
 }
 
 /// helper used by the lists API to write list text to disk.
+///
+/// # Errors
+///
+/// returns an error if the file cannot be written.
 pub fn write_list_text(paths: &Paths, id: u32, text: &str) -> std::io::Result<()> {
 	std::fs::write(paths.list_file(id), text)
 }

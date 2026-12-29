@@ -14,6 +14,10 @@ use sha2::Sha256;
 type HmacSha256 = Hmac<Sha256>;
 
 /// hash a plaintext password with Argon2id.
+///
+/// # Errors
+///
+/// returns an error if the salt or password cannot be hashed.
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
 	let mut salt_bytes = [0u8; 16];
 	rand::rng().fill_bytes(&mut salt_bytes);
@@ -82,6 +86,10 @@ impl SessionSigner {
 	}
 
 	/// issue a new session token valid for `ttl`.
+	///
+	/// # Panics
+	///
+	/// panics if the claims cannot be serialized, which cannot happen for plain integers.
 	pub fn issue(&self) -> String {
 		let now = now_unix();
 		let claims = Claims {

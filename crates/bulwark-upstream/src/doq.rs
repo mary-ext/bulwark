@@ -16,6 +16,7 @@ use crate::spec::UpstreamSpec;
 use crate::tlsconf::doq_config;
 use crate::transport::{decode, encode, matches_query, Transport, UPSTREAM_IDLE_TIMEOUT};
 
+/// DNS-over-QUIC transport sharing one connection between queries.
 pub struct DoqTransport {
 	spec: UpstreamSpec,
 	bootstrap: SharedBootstrap,
@@ -29,6 +30,7 @@ fn quic(e: impl std::fmt::Display) -> UpstreamError {
 }
 
 impl DoqTransport {
+	/// creates a transport that connects on first use.
 	pub fn new(spec: UpstreamSpec, bootstrap: SharedBootstrap) -> Self {
 		Self {
 			desc: format!("quic://{}", spec.server_name()),

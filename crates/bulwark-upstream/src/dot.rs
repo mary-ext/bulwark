@@ -112,6 +112,7 @@ async fn reader_loop<R: AsyncRead + Unpin>(mut read: R, pending: Pending, idle_t
 	p.map.clear();
 }
 
+/// DNS-over-TLS transport pipelining queries over one connection.
 pub struct DotTransport {
 	spec: UpstreamSpec,
 	bootstrap: SharedBootstrap,
@@ -123,6 +124,11 @@ pub struct DotTransport {
 }
 
 impl DotTransport {
+	/// creates a transport that connects on first use.
+	///
+	/// # Errors
+	///
+	/// returns [`UpstreamError::Tls`] if the host is not a valid TLS server name.
 	pub fn new(spec: UpstreamSpec, bootstrap: SharedBootstrap) -> Result<Self> {
 		let server_name = ServerName::try_from(spec.server_name())
 			.map_err(|e| UpstreamError::Tls(format!("invalid server name: {e}")))?;

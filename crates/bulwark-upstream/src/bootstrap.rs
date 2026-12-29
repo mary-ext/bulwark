@@ -46,6 +46,10 @@ impl Bootstrap {
 
 	/// resolve `host` to one or more IP addresses; literals are returned
 	/// as-is.
+	///
+	/// # Errors
+	///
+	/// returns [`UpstreamError::Bootstrap`] if no server returns an address.
 	pub async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>> {
 		if let Ok(ip) = host.parse::<IpAddr>() {
 			return Ok(vec![ip]);

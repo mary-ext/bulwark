@@ -24,6 +24,8 @@ fn hist_index(ms: f64) -> usize {
 		.unwrap_or(LATENCY_BUCKETS_MS.len())
 }
 
+// #region shards
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Bucket {
 	/// Unix epoch hour (seconds / 3600).
@@ -124,12 +126,14 @@ impl StatsInner {
 	}
 }
 
+/// adds every count in `src` to `dst`.
 fn merge_counts(dst: &mut HashMap<String, u64>, src: &HashMap<String, u64>) {
 	for (k, v) in src {
 		*dst.entry(k.clone()).or_insert(0) += v;
 	}
 }
 
+/// adds `by` to the count of `key` in `map`, ignoring new keys once `map` holds `cap` of them.
 fn bump(map: &mut HashMap<String, u64>, key: &str, by: u64, cap: usize) {
 	if let Some(v) = map.get_mut(key) {
 		*v += by;
@@ -275,6 +279,7 @@ impl Stats {
 		}
 	}
 
+	/// whether queries are counted.
 	pub fn is_enabled(&self) -> bool {
 		self.enabled.load(Ordering::Relaxed)
 	}
@@ -479,6 +484,10 @@ impl Stats {
 	}
 }
 
+// #endregion
+
+// #region aggregation
+
 /// inclusive lower / exclusive upper bound (ms) of histogram bucket `i`. the
 /// final bucket is unbounded above (`+inf`).
 fn bucket_bounds(i: usize) -> (f64, f64) {
@@ -560,41 +569,63 @@ fn top_clients_resolved(
 	v
 }
 
+// #endregion
+
+// #region summary
+
 /// a name + count pair for top-N lists.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopEntry {
+	/// domain, client, or upstream name.
 	pub name: String,
+	/// number of queries.
 	pub count: u64,
 }
 
 /// a point in the hourly time series.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeriesPoint {
+	/// Unix epoch hour (seconds / 3600).
 	pub hour: i64,
+	/// queries in this hour.
 	pub total: u64,
+	/// blocked queries in this hour.
 	pub blocked: u64,
+	/// queries served from cache in this hour.
 	pub cached: u64,
 }
 
 /// a snapshot of statistics for the API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatsSummary {
+	/// all recorded queries.
 	pub total: u64,
+	/// queries blocked by a rule.
 	pub blocked: u64,
+	/// queries served from cache.
 	pub cached: u64,
+	/// queries rewritten by a rule.
 	pub rewritten: u64,
+	/// queries answered with an error.
 	pub errors: u64,
+	/// blocked share of all queries, from 0 to 1.
 	pub block_rate: f64,
 	/// p95 of successful-query processing latency (ms). excludes errored queries
 	/// and ignores the top 5% tail, so transient upstream failures don't skew it.
 	pub p95_processing_ms: f64,
 	/// most-resolved (non-blocked) query names.
 	pub top_resolved_domains: Vec<TopEntry>,
+	/// most-blocked query names.
 	pub top_blocked_domains: Vec<TopEntry>,
+	/// clients with the most queries.
 	pub top_clients: Vec<TopEntry>,
+	/// upstreams with the most forwarded queries.
 	pub top_upstreams: Vec<TopEntry>,
+	/// mean response time by upstream, in milliseconds.
 	pub upstream_avg_rtt_ms: HashMap<String, f64>,
+	/// response-time percentiles by upstream.
 	pub upstream_latency_pct: HashMap<String, LatencyPercentiles>,
+	/// hourly counts, oldest first.
 	pub series: Vec<SeriesPoint>,
 }
 
@@ -602,10 +633,15 @@ pub struct StatsSummary {
 /// histogram. accuracy is bounded by the histogram bucket widths.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LatencyPercentiles {
+	/// median.
 	pub p50: f64,
+	/// 90th percentile.
 	pub p90: f64,
+	/// 99th percentile.
 	pub p99: f64,
 }
+
+// #endregion
 
 #[cfg(test)]
 mod tests {

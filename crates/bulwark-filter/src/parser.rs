@@ -23,6 +23,8 @@ fn compile_regex(src: &str) -> Result<Regex, ParseError> {
 		.map_err(|e| ParseError::Regex(e.to_string()))
 }
 
+// #region lines
+
 /// outcome of parsing one line.
 #[derive(Debug)]
 pub enum Parsed {
@@ -35,10 +37,13 @@ pub enum Parsed {
 	Unsupported(String),
 }
 
+/// reason a line is not a usable rule.
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
+	/// the regex is malformed or exceeds the size limits.
 	#[error("invalid regex rule: {0}")]
 	Regex(String),
+	/// the pattern or a modifier value is malformed.
 	#[error("invalid rule: {0}")]
 	Invalid(String),
 }
@@ -120,6 +125,10 @@ fn is_dns_hostname(d: &str) -> bool {
 }
 
 /// parse one line into zero or more rules.
+///
+/// # Errors
+///
+/// returns an error if the pattern or a modifier value is malformed.
 pub fn parse_line(line: &str) -> Result<Parsed, ParseError> {
 	let line = line.trim();
 	if line.is_empty() {
@@ -143,6 +152,10 @@ pub fn parse_line(line: &str) -> Result<Parsed, ParseError> {
 
 	parse_adblock(line)
 }
+
+// #endregion
+
+// #region hosts files
 
 /// attempt to parse a hosts-file line. returns `None` if it is not one.
 fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
@@ -198,6 +211,10 @@ fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
 	}
 	Some(rules)
 }
+
+// #endregion
+
+// #region adblock rules
 
 /// split a rule into its pattern part and optional modifier string.
 fn split_modifiers(s: &str) -> (&str, Option<&str>) {
@@ -408,6 +425,10 @@ fn build_wildcard_regex(body: &str, anchors: Anchors) -> Result<Regex, ParseErro
 	compile_regex(&re)
 }
 
+// #endregion
+
+// #region modifiers
+
 fn parse_dnstype(value: &str) -> Result<DnsTypeFilter, ParseError> {
 	let mut f = DnsTypeFilter::default();
 	for t in value.split('|').filter(|s| !s.is_empty()) {
@@ -534,3 +555,5 @@ fn ip_rewrite(ip: IpAddr) -> RewriteData {
 		IpAddr::V6(v6) => RewriteData::Aaaa(v6),
 	}
 }
+
+// #endregion

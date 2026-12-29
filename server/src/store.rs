@@ -4,6 +4,8 @@ use bulwark_engine::clients::ClientMatcher;
 use bulwark_engine::querylog::{LogFilter, LogPage, QueryAction, QueryLogEntry};
 use turso::{params::Params, Builder, Connection, Value};
 
+// #region schema
+
 /// query-log schema. outcome-specific columns are nullable.
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS queries (
@@ -61,6 +63,10 @@ pub struct QueryStore {
 
 impl QueryStore {
 	/// opens a store, recreating an unusable on-disk database.
+	///
+	/// # Errors
+	///
+	/// returns an error if the database cannot be opened even after being recreated.
 	pub async fn open(path: &str) -> turso::Result<Self> {
 		match Self::try_open(path).await {
 			Ok(store) => Ok(store),
@@ -87,6 +93,10 @@ impl QueryStore {
 	}
 
 	/// inserts a batch atomically.
+	///
+	/// # Errors
+	///
+	/// returns an error, having rolled back, if any insert fails.
 	pub async fn insert_batch(&self, entries: &[QueryLogEntry]) -> turso::Result<()> {
 		if entries.is_empty() {
 			return Ok(());
@@ -115,6 +125,10 @@ impl QueryStore {
 	}
 
 	/// delete every entry older than `cutoff_ms`. returns the number removed.
+	///
+	/// # Errors
+	///
+	/// returns an error if the delete fails.
 	pub async fn delete_older_than(&self, cutoff_ms: i64) -> turso::Result<u64> {
 		let conn = self.write.lock().await;
 		conn.execute(
@@ -125,6 +139,10 @@ impl QueryStore {
 	}
 
 	/// remove all entries.
+	///
+	/// # Errors
+	///
+	/// returns an error if the delete fails.
 	pub async fn clear(&self) -> turso::Result<()> {
 		let conn = self.write.lock().await;
 		conn.execute("DELETE FROM queries", ()).await?;
@@ -132,6 +150,10 @@ impl QueryStore {
 	}
 
 	/// queries newest-first with filtering, pagination, and a total count.
+	///
+	/// # Errors
+	///
+	/// returns an error if a database query fails.
 	pub async fn query(
 		&self,
 		filter: &LogFilter,
@@ -251,6 +273,10 @@ impl QueryStore {
 	}
 }
 
+// #endregion
+
+// #region rows
+
 /// bind a [`QueryLogEntry`] to the INSERT statement's positional params.
 fn insert_params(e: &QueryLogEntry) -> Params {
 	let (action, upstream, rule, list_id) = match &e.action {
@@ -338,6 +364,10 @@ fn opt_int(v: Value) -> Option<i64> {
 	}
 }
 
+// #endregion
+
+// #region helpers
+
 /// removes a database and its sidecars, best effort.
 fn reset_db_files(path: &str) {
 	for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -357,6 +387,8 @@ fn like_escape(s: &str) -> String {
 	}
 	out
 }
+
+// #endregion
 
 #[cfg(test)]
 mod tests {

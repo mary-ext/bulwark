@@ -73,13 +73,19 @@ pub fn patch(buf: &mut [u8], id: u16, ttl: u32, ttl_offsets: &[u32]) {
 /// query fields parsed without allocating a `Message`.
 #[derive(Debug, Clone)]
 pub struct ParsedQuery {
+	/// transaction id.
 	pub id: u16,
+	/// header recursion-desired bit.
 	pub recursion_desired: bool,
+	/// header checking-disabled bit.
 	pub checking_disabled: bool,
+	/// header opcode.
 	pub opcode: u8,
 	/// dot-terminated question name in its wire case.
 	pub qname: String,
+	/// question record type.
 	pub qtype: u16,
+	/// question class.
 	pub qclass: u16,
 	/// advertised EDNS UDP payload size, if the query carries an OPT record.
 	pub edns_payload: Option<u16>,

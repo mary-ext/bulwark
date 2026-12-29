@@ -4,6 +4,7 @@ use utoipa::OpenApi;
 
 use crate::{api, dto};
 
+/// OpenAPI document covering every endpoint and schema.
 #[derive(OpenApi)]
 #[openapi(
     info(

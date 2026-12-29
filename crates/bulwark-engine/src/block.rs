@@ -110,10 +110,13 @@ pub fn block_response(
 
 /// result of rewrite synthesis.
 pub enum Rewritten {
+	/// the response is complete.
 	Done(Message),
 	/// a CNAME was inserted; resolve `target` and append A/AAAA answers.
 	ResolveCname {
+		/// response so far, answering with the CNAME.
 		message: Message,
+		/// name left to resolve.
 		target: Name,
 	},
 }

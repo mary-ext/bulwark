@@ -13,7 +13,9 @@ use utoipa::ToSchema;
 /// a name + count pair for top-N lists.
 #[derive(Serialize, ToSchema)]
 pub struct TopEntryDto {
+	/// domain, client, or upstream name.
 	pub name: String,
+	/// number of queries.
 	pub count: u64,
 }
 
@@ -29,9 +31,13 @@ impl From<TopEntry> for TopEntryDto {
 /// a point in the hourly time series.
 #[derive(Serialize, ToSchema)]
 pub struct SeriesPointDto {
+	/// Unix epoch hour (seconds / 3600).
 	pub hour: i64,
+	/// queries in this hour.
 	pub total: u64,
+	/// blocked queries in this hour.
 	pub blocked: u64,
+	/// queries served from cache in this hour.
 	pub cached: u64,
 }
 
@@ -49,8 +55,11 @@ impl From<SeriesPoint> for SeriesPointDto {
 /// approximate latency percentiles (milliseconds).
 #[derive(Serialize, ToSchema)]
 pub struct LatencyPercentilesDto {
+	/// median.
 	pub p50: f64,
+	/// 90th percentile.
 	pub p90: f64,
+	/// 99th percentile.
 	pub p99: f64,
 }
 
@@ -67,20 +76,35 @@ impl From<LatencyPercentiles> for LatencyPercentilesDto {
 /// a statistics snapshot plus the current cache entry count.
 #[derive(Serialize, ToSchema)]
 pub struct StatsResponse {
+	/// all recorded queries.
 	pub total: u64,
+	/// queries blocked by a rule.
 	pub blocked: u64,
+	/// queries served from cache.
 	pub cached: u64,
+	/// queries rewritten by a rule.
 	pub rewritten: u64,
+	/// queries answered with an error.
 	pub errors: u64,
+	/// blocked share of all queries, from 0 to 1.
 	pub block_rate: f64,
+	/// 95th percentile processing time of successful queries, in milliseconds.
 	pub p95_processing_ms: f64,
+	/// most-resolved (non-blocked) query names.
 	pub top_resolved_domains: Vec<TopEntryDto>,
+	/// most-blocked query names.
 	pub top_blocked_domains: Vec<TopEntryDto>,
+	/// clients with the most queries.
 	pub top_clients: Vec<TopEntryDto>,
+	/// upstreams with the most forwarded queries.
 	pub top_upstreams: Vec<TopEntryDto>,
+	/// mean response time by upstream, in milliseconds.
 	pub upstream_avg_rtt_ms: HashMap<String, f64>,
+	/// response-time percentiles by upstream.
 	pub upstream_latency_pct: HashMap<String, LatencyPercentilesDto>,
+	/// hourly counts, oldest first.
 	pub series: Vec<SeriesPointDto>,
+	/// current number of cached entries.
 	pub cache_size: usize,
 	/// lifetime fresh and stale cache hits.
 	pub cache_hits: u64,
@@ -99,6 +123,7 @@ fn top(entries: Vec<TopEntry>) -> Vec<TopEntryDto> {
 }
 
 impl StatsResponse {
+	/// combines a statistics snapshot with the cache's size and counters.
 	pub fn new(s: StatsSummary, cache_size: usize, cache: CacheCounters) -> Self {
 		Self {
 			total: s.total,
@@ -132,12 +157,17 @@ impl StatsResponse {
 /// flattened query-log entry for the API.
 #[derive(Serialize, ToSchema)]
 pub struct LogEntryView {
+	/// entry id.
 	pub id: u64,
 	/// Unix epoch milliseconds.
 	pub time_ms: i64,
+	/// source address, or empty when anonymized.
 	pub client_ip: String,
+	/// current display name of the client, if configured.
 	pub client_name: Option<String>,
+	/// queried name in its wire case.
 	pub question: String,
+	/// record type label.
 	pub qtype: String,
 	/// one of `forwarded`, `cached`, `blocked`, `rewritten`, or `error`.
 	pub action: String,
@@ -155,9 +185,11 @@ pub struct LogEntryView {
 	pub list_name: Option<String>,
 	/// true if an `@@` exception allowed an otherwise-blocked query.
 	pub allowlisted: bool,
+	/// response code label.
 	pub rcode: String,
 	/// short summary of answer records (e.g. `["A 1.2.3.4"]`).
 	pub answers: Vec<String>,
+	/// whole-query processing time in milliseconds.
 	pub elapsed_ms: f64,
 }
 
@@ -204,6 +236,7 @@ impl LogEntryView {
 /// a page of query-log entries.
 #[derive(Serialize, ToSchema)]
 pub struct QueryLogResponse {
+	/// entries on this page, newest first.
 	pub entries: Vec<LogEntryView>,
 	/// total entries matching the filter (across all pages), for pagination.
 	pub total: usize,
@@ -213,10 +246,15 @@ pub struct QueryLogResponse {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TransportKindDto {
+	/// plain DNS over UDP, with TCP fallback.
 	Udp,
+	/// plain DNS over TCP.
 	Tcp,
+	/// DNS-over-TLS.
 	Tls,
+	/// DNS-over-HTTPS.
 	Https,
+	/// DNS-over-QUIC.
 	Quic,
 }
 
@@ -239,12 +277,17 @@ pub struct UpstreamStatDto {
 	pub kind: TransportKindDto,
 	/// upstream spec as configured.
 	pub spec: String,
+	/// display name.
 	pub name: String,
 	/// whether the upstream is considered healthy.
 	pub up: bool,
+	/// smoothed probe latency in milliseconds; `null` until probed.
 	pub avg_rtt_ms: Option<f64>,
+	/// live queries sent, excluding probes.
 	pub total_queries: u64,
+	/// live queries that failed.
 	pub total_failures: u64,
+	/// latest failure, cleared on recovery.
 	pub last_error: Option<String>,
 }
 

@@ -1,5 +1,10 @@
 //! Axum HTTP API and OpenAPI schema.
 
+#![expect(
+	clippy::missing_errors_doc,
+	reason = "handler errors are documented by `#[utoipa::path]` responses"
+)]
+
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
@@ -30,15 +35,20 @@ use crate::store::PageRange;
 
 /// API error type that renders as a JSON `{ "error": ... }` body.
 pub enum ApiError {
+	/// 400, with a message for the user.
 	BadRequest(String),
+	/// 401.
 	Unauthorized,
+	/// 404, naming what is missing.
 	NotFound(String),
+	/// 500, with the underlying error.
 	Internal(String),
 }
 
 /// error body returned for any non-2xx response.
 #[derive(Serialize, ToSchema)]
 pub struct ErrorResponse {
+	/// message for the user.
 	pub error: String,
 }
 
@@ -63,6 +73,7 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 /// generic success acknowledgement: `{ "ok": true }`.
 #[derive(Serialize, ToSchema)]
 pub struct OkResponse {
+	/// always `true`.
 	pub ok: bool,
 }
 
@@ -71,6 +82,10 @@ impl OkResponse {
 		Json(Self { ok: true })
 	}
 }
+
+// #endregion
+
+// #region router and middleware
 
 /// build the full API + middleware router.
 pub fn router(state: AppState) -> Router {
@@ -180,9 +195,16 @@ async fn require_auth(
 	}
 }
 
+// #endregion
+
+// #region auth
+
+/// admin credentials.
 #[derive(Deserialize, ToSchema)]
 pub struct Credentials {
+	/// admin username.
 	pub username: String,
+	/// plaintext password.
 	pub password: String,
 }
 
@@ -193,12 +215,14 @@ pub struct StatusResponse {
 	pub setup_needed: bool,
 	/// whether the current request carries a valid session.
 	pub authed: bool,
+	/// server version.
 	pub version: String,
 	/// DNS listen addresses (host:port).
 	#[schema(value_type = Vec<String>)]
 	pub dns_bind: Vec<std::net::SocketAddr>,
 }
 
+/// reports setup and session state.
 #[utoipa::path(
     get,
     path = "/api/status",
@@ -241,6 +265,7 @@ fn is_https(headers: &HeaderMap) -> bool {
 		.is_some_and(|p| p.eq_ignore_ascii_case("https"))
 }
 
+/// creates the admin account and logs in.
 #[utoipa::path(
     post,
     path = "/api/setup",
@@ -277,6 +302,7 @@ pub async fn setup(
 	Ok(([(header::SET_COOKIE, cookie)], OkResponse::ok()).into_response())
 }
 
+/// exchanges credentials for a session cookie.
 #[utoipa::path(
     post,
     path = "/api/login",
@@ -307,6 +333,7 @@ pub async fn login(
 	Ok(([(header::SET_COOKIE, cookie)], OkResponse::ok()).into_response())
 }
 
+/// clears the session cookie.
 #[utoipa::path(
     post,
     path = "/api/logout",
@@ -318,6 +345,11 @@ pub async fn logout() -> Response {
 	([(header::SET_COOKIE, cookie)], OkResponse::ok()).into_response()
 }
 
+// #endregion
+
+// #region config
+
+/// returns the full configuration without secrets.
 #[utoipa::path(
     get,
     path = "/api/config",
@@ -334,6 +366,7 @@ pub async fn get_config(State(state): State<AppState>) -> Json<Config> {
 	Json(cfg)
 }
 
+/// replaces the upstream settings.
 #[utoipa::path(
     put,
     path = "/api/config/upstreams",
@@ -353,6 +386,7 @@ pub async fn put_upstreams(
 	Ok(OkResponse::ok())
 }
 
+/// replaces the cache settings.
 #[utoipa::path(
     put,
     path = "/api/config/cache",
@@ -376,15 +410,21 @@ pub async fn put_cache(
 /// and custom rules have their own endpoints).
 #[derive(Deserialize, ToSchema)]
 pub struct FilteringSettings {
+	/// whether filtering applies at all.
 	pub enabled: bool,
+	/// how blocked queries are answered.
 	pub blocking_mode: BlockingMode,
+	/// a answer for blocked queries in `custom_ip` mode.
 	#[schema(value_type = String)]
 	pub custom_block_ipv4: std::net::Ipv4Addr,
+	/// AAAA answer for blocked queries in `custom_ip` mode.
 	#[schema(value_type = String)]
 	pub custom_block_ipv6: std::net::Ipv6Addr,
+	/// TTL of synthesized blocked responses, in seconds.
 	pub blocked_ttl_secs: u32,
 }
 
+/// replaces the general filtering settings.
 #[utoipa::path(
     put,
     path = "/api/config/filtering",
@@ -411,10 +451,13 @@ pub async fn put_filtering(
 /// response for server-config updates: bind changes only take effect on restart.
 #[derive(Serialize, ToSchema)]
 pub struct ServerUpdateResponse {
+	/// always `true`.
 	pub ok: bool,
+	/// whether the new binds need a restart to apply.
 	pub restart_required: bool,
 }
 
+/// replaces the listener settings.
 #[utoipa::path(
     put,
     path = "/api/config/server",
@@ -439,6 +482,7 @@ pub async fn put_server(
 	}))
 }
 
+/// replaces the query-log settings.
 #[utoipa::path(
     put,
     path = "/api/config/querylog",
@@ -458,6 +502,7 @@ pub async fn put_querylog(
 	Ok(OkResponse::ok())
 }
 
+/// replaces the statistics settings.
 #[utoipa::path(
     put,
     path = "/api/config/stats",
@@ -477,6 +522,7 @@ pub async fn put_stats_cfg(
 	Ok(OkResponse::ok())
 }
 
+/// replaces the privacy settings.
 #[utoipa::path(
     put,
     path = "/api/config/privacy",
@@ -496,15 +542,24 @@ pub async fn put_privacy(
 	Ok(OkResponse::ok())
 }
 
+// #endregion
+
+// #region filters
+
 /// the filtering overview: lists, custom rules, and current mode.
 #[derive(Serialize, ToSchema)]
 pub struct FiltersResponse {
+	/// filter lists.
 	pub lists: Vec<FilterListConfig>,
+	/// user-written rules, one per line.
 	pub custom_rules: String,
+	/// whether filtering applies at all.
 	pub enabled: bool,
+	/// how blocked queries are answered.
 	pub blocking_mode: BlockingMode,
 }
 
+/// returns the filtering overview.
 #[utoipa::path(
     get,
     path = "/api/filters",
@@ -521,11 +576,14 @@ pub async fn get_filters(State(state): State<AppState>) -> Json<FiltersResponse>
 	})
 }
 
+/// replacement text for the custom rules.
 #[derive(Deserialize, ToSchema)]
 pub struct CustomRules {
+	/// rules, one per line.
 	pub rules: String,
 }
 
+/// replaces the custom rules.
 #[utoipa::path(
     put,
     path = "/api/filters/custom",
@@ -545,6 +603,7 @@ pub async fn put_custom_rules(
 	Ok(OkResponse::ok())
 }
 
+/// a custom rule to append.
 #[derive(Deserialize, ToSchema)]
 pub struct AddRule {
 	/// a single rule line to append to the custom rules, e.g. `@@||example.com^`
@@ -555,6 +614,7 @@ pub struct AddRule {
 /// result of appending a single custom rule.
 #[derive(Serialize, ToSchema)]
 pub struct AddRuleResponse {
+	/// always `true`.
 	pub ok: bool,
 	/// the (trimmed) rule that was processed.
 	pub rule: String,
@@ -562,6 +622,7 @@ pub struct AddRuleResponse {
 	pub added: bool,
 }
 
+/// appends a custom rule unless it already exists.
 #[utoipa::path(
     post,
     path = "/api/filters/rule",
@@ -596,11 +657,15 @@ pub async fn add_custom_rule(
 	}))
 }
 
+/// a filter list to create.
 #[derive(Deserialize, ToSchema)]
 pub struct NewList {
+	/// display name.
 	pub name: String,
+	/// URL to fetch the list from.
 	#[serde(default)]
 	pub url: Option<String>,
+	/// whether the list's rules are applied.
 	#[serde(default = "default_true")]
 	pub enabled: bool,
 	/// optional inline content (when no URL is given).
@@ -615,6 +680,7 @@ fn default_true() -> bool {
 /// result of creating a filter list.
 #[derive(Serialize, ToSchema)]
 pub struct AddListResponse {
+	/// always `true`.
 	pub ok: bool,
 	/// the id assigned to the new list.
 	pub id: u32,
@@ -643,6 +709,7 @@ async fn fetch_list(url: &str) -> Result<String, ApiError> {
 		.map_err(|e| ApiError::BadRequest(e.to_string()))
 }
 
+/// creates a filter list, fetching its text if it has a URL.
 #[utoipa::path(
     post,
     path = "/api/filters/lists",
@@ -679,13 +746,18 @@ pub async fn add_list(
 	Ok(Json(AddListResponse { ok: true, id }))
 }
 
+/// changes to a filter list; omitted fields are kept.
 #[derive(Deserialize, ToSchema)]
 pub struct ListUpdate {
+	/// new display name.
 	pub name: Option<String>,
+	/// new URL, fetched on the next refresh.
 	pub url: Option<String>,
+	/// whether the list's rules are applied.
 	pub enabled: Option<bool>,
 }
 
+/// updates a filter list's settings.
 #[utoipa::path(
     put,
     path = "/api/filters/lists/{id}",
@@ -721,6 +793,7 @@ pub async fn update_list(
 	Ok(OkResponse::ok())
 }
 
+/// deletes a filter list and its stored text.
 #[utoipa::path(
     delete,
     path = "/api/filters/lists/{id}",
@@ -745,6 +818,7 @@ pub async fn delete_list(
 	Ok(OkResponse::ok())
 }
 
+/// fetches a filter list's text again.
 #[utoipa::path(
     post,
     path = "/api/filters/lists/{id}/refresh",
@@ -782,9 +856,12 @@ pub async fn refresh_list(
 	Ok(OkResponse::ok())
 }
 
+/// a domain to test against the filter.
 #[derive(Deserialize, ToSchema)]
 pub struct CheckRequest {
+	/// domain to test.
 	pub domain: String,
+	/// record type to test; defaults to `A`.
 	#[serde(default)]
 	pub qtype: Option<String>,
 }
@@ -815,6 +892,7 @@ fn list_names(cfg: &Config) -> std::collections::HashMap<u32, String> {
 	m
 }
 
+/// tests a domain against the current filter as an unnamed client.
 #[utoipa::path(
     post,
     path = "/api/filters/check",
@@ -853,6 +931,11 @@ pub async fn check_domain(
 	Json(resp)
 }
 
+// #endregion
+
+// #region clients
+
+/// returns the configured clients.
 #[utoipa::path(
     get,
     path = "/api/clients",
@@ -868,11 +951,15 @@ pub async fn get_clients(State(state): State<AppState>) -> Json<Vec<ClientConfig
 /// the request body — it's allocated on create and taken from the path on update.
 #[derive(Deserialize, ToSchema)]
 pub struct ClientInput {
+	/// display name.
 	pub name: String,
+	/// IP addresses or CIDR ranges.
 	#[serde(default)]
 	pub ids: Vec<String>,
+	/// tags matched by `$ctag` rules.
 	#[serde(default)]
 	pub tags: Vec<String>,
+	/// whether filtering applies to this client.
 	#[serde(default = "default_true")]
 	pub filtering_enabled: bool,
 }
@@ -890,6 +977,7 @@ fn new_client_id(existing: &[ClientConfig]) -> String {
 	}
 }
 
+/// creates a client.
 #[utoipa::path(
     post,
     path = "/api/clients",
@@ -919,6 +1007,7 @@ pub async fn post_client(
 	Ok(Json(client))
 }
 
+/// replaces a client's settings.
 #[utoipa::path(
     put,
     path = "/api/clients/{id}",
@@ -955,6 +1044,7 @@ pub async fn put_client(
 	Ok(OkResponse::ok())
 }
 
+/// deletes a client.
 #[utoipa::path(
     delete,
     path = "/api/clients/{id}",
@@ -978,6 +1068,11 @@ pub async fn delete_client(
 	Ok(OkResponse::ok())
 }
 
+// #endregion
+
+// #region stats
+
+/// query parameters for the statistics endpoint.
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct TopQuery {
@@ -990,6 +1085,7 @@ fn default_top() -> usize {
 	15
 }
 
+/// returns a statistics snapshot.
 #[utoipa::path(
     get,
     path = "/api/stats",
@@ -1007,6 +1103,7 @@ pub async fn get_stats(
 	Json(StatsResponse::new(summary, cache.len(), cache.counters()))
 }
 
+/// clears statistics and cache counters.
 #[utoipa::path(
     post,
     path = "/api/stats/reset",
@@ -1019,6 +1116,11 @@ pub async fn reset_stats(State(state): State<AppState>) -> Json<OkResponse> {
 	OkResponse::ok()
 }
 
+// #endregion
+
+// #region querylog
+
+/// query parameters for browsing the query log.
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct LogQuery {
@@ -1031,8 +1133,10 @@ pub struct LogQuery {
 	/// only return blocked entries.
 	#[serde(default)]
 	pub blocked_only: bool,
+	/// matching entries to skip, newest first.
 	#[serde(default)]
 	pub offset: usize,
+	/// maximum entries to return, capped at 1000.
 	#[serde(default = "default_limit")]
 	pub limit: usize,
 }
@@ -1041,6 +1145,7 @@ fn default_limit() -> usize {
 	100
 }
 
+/// returns a page of query-log entries, newest first.
 #[utoipa::path(
     get,
     path = "/api/querylog",
@@ -1086,6 +1191,7 @@ pub async fn get_querylog(
 	}))
 }
 
+/// deletes every query-log entry.
 #[utoipa::path(
     delete,
     path = "/api/querylog",
@@ -1097,6 +1203,11 @@ pub async fn clear_querylog(State(state): State<AppState>) -> ApiResult<Json<OkR
 	Ok(OkResponse::ok())
 }
 
+// #endregion
+
+// #region upstreams
+
+/// returns the health of every upstream.
 #[utoipa::path(
     get,
     path = "/api/upstreams",
@@ -1115,19 +1226,25 @@ pub async fn get_upstreams(State(state): State<AppState>) -> Json<Vec<UpstreamSt
 	)
 }
 
+/// an upstream to test.
 #[derive(Deserialize, ToSchema)]
 pub struct TestUpstream {
+	/// upstream spec to test.
 	pub spec: String,
 }
 
 /// the result of a one-off upstream connectivity test.
 #[derive(Serialize, ToSchema)]
 pub struct TestResult {
+	/// whether the upstream answered.
 	pub ok: bool,
+	/// round-trip time in milliseconds, if it answered.
 	pub rtt_ms: Option<f64>,
+	/// failure message, if it did not answer.
 	pub error: Option<String>,
 }
 
+/// sends one query to an upstream without saving it.
 #[utoipa::path(
     post,
     path = "/api/upstreams/test",
@@ -1155,12 +1272,18 @@ pub async fn test_upstream(
 	}
 }
 
+// #endregion
+
+// #region helpers
+
 fn now_ms() -> i64 {
 	std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
 		.map(|d| d.as_millis() as i64)
 		.unwrap_or(0)
 }
+
+// #endregion
 
 #[cfg(test)]
 mod tests {

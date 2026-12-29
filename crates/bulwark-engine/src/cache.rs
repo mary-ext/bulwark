@@ -22,6 +22,8 @@ const MAX_SNAPSHOT_WIRE_LEN: usize = 64 * 1024;
 const MAX_SNAPSHOT_ANSWERS: usize = 64;
 const MAX_SNAPSHOT_TTL_OFFSETS: usize = 256;
 
+// #region entries
+
 /// encoded responses are patched in place; unscannable responses use `Message`.
 #[derive(Clone)]
 enum Stored {
@@ -41,18 +43,21 @@ enum Stored {
 pub struct ResponseVerdict {
 	/// filter [`content_hash`](bulwark_filter::engine::FilterEngine::content_hash).
 	pub generation: u64,
+	/// what the filter decided.
 	pub outcome: Outcome,
 }
 
 /// whether a cached answer is blocked by the response-side filter.
 #[derive(Clone)]
 pub enum Outcome {
+	/// the answer is not blocked.
 	Clean,
 	/// the answer is blocked; carries the matching rule for logging/attribution.
 	Block(MatchInfo),
 }
 
 impl ResponseVerdict {
+	/// creates a verdict that lets the answer through.
 	pub fn clean(generation: u64) -> Self {
 		Self {
 			generation,
@@ -60,6 +65,7 @@ impl ResponseVerdict {
 		}
 	}
 
+	/// creates a verdict that blocks the answer.
 	pub fn block(info: MatchInfo, generation: u64) -> Self {
 		Self {
 			generation,
@@ -85,18 +91,26 @@ impl Entry {
 
 /// response returned by a cache hit.
 pub enum CachedResponse {
+	/// encoded response, ready to send.
 	Wire {
+		/// response with its transaction id and TTLs already patched.
 		bytes: Vec<u8>,
+		/// response code.
 		rcode: ResponseCode,
+		/// answer summaries for the query log.
 		answers: Arc<[String]>,
 	},
+	/// structured response, for messages that could not be patched in place.
 	Message(Message),
 }
 
 /// encoded response returned while inserting a cache miss.
 pub struct InsertedWire {
+	/// encoded response.
 	pub bytes: Vec<u8>,
+	/// response code.
 	pub rcode: ResponseCode,
+	/// answer summaries for the query log.
 	pub answers: Arc<[String]>,
 }
 
@@ -114,6 +128,7 @@ impl CachedResponse {
 /// freshness of a cache hit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HitFreshness {
+	/// within its TTL.
 	Fresh,
 	/// past TTL but within the serve-stale window: serve now, but the caller
 	/// must kick off a background refresh to re-populate the entry.
@@ -129,7 +144,9 @@ impl HitFreshness {
 
 /// result of a cache lookup.
 pub struct CacheHit {
+	/// the cached response.
 	pub response: CachedResponse,
+	/// whether the entry is within its TTL.
 	pub freshness: HitFreshness,
 	/// cached response-filter verdict, if reusable.
 	pub verdict: Option<ResponseVerdict>,
@@ -180,6 +197,10 @@ struct LiveSettings {
 	store_summaries: AtomicBool,
 }
 
+// #endregion
+
+// #region cache
+
 /// selects a power-of-two shard count near the CPU count.
 fn shard_count() -> usize {
 	std::thread::available_parallelism()
@@ -212,10 +233,15 @@ pub struct DnsCache {
 /// snapshot of lifetime cache counters.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CacheCounters {
+	/// lookups served from cache, including stale ones.
 	pub hits: u64,
+	/// lookups that found nothing servable.
 	pub misses: u64,
+	/// hits served past their TTL.
 	pub stale_hits: u64,
+	/// background refreshes dispatched for stale hits.
 	pub refreshes: u64,
+	/// background refreshes that failed.
 	pub refresh_failures: u64,
 }
 
@@ -281,6 +307,7 @@ impl DnsCache {
 		}
 	}
 
+	/// whether the cache stores and serves anything.
 	pub fn is_enabled(&self) -> bool {
 		self.cfg.enabled.load(Ordering::Relaxed)
 	}
@@ -290,36 +317,44 @@ impl DnsCache {
 		self.cfg.store_summaries.store(store, Ordering::Relaxed);
 	}
 
+	/// removes every entry.
 	pub fn clear(&self) {
 		for shard in self.shards.iter() {
 			shard.lock().clear();
 		}
 	}
 
+	/// number of entries across all shards.
 	pub fn len(&self) -> usize {
 		self.shards.iter().map(|s| s.lock().len()).sum()
 	}
 
+	/// whether the cache holds no entries.
 	pub fn is_empty(&self) -> bool {
 		self.len() == 0
 	}
 
+	/// lookups served from cache, including stale ones.
 	pub fn hit_count(&self) -> u64 {
 		self.hits.load(Ordering::Relaxed)
 	}
 
+	/// lookups that found nothing servable.
 	pub fn miss_count(&self) -> u64 {
 		self.misses.load(Ordering::Relaxed)
 	}
 
+	/// hits served past their TTL.
 	pub fn stale_hit_count(&self) -> u64 {
 		self.stale_hits.load(Ordering::Relaxed)
 	}
 
+	/// background refreshes dispatched for stale hits.
 	pub fn refresh_count(&self) -> u64 {
 		self.refreshes.load(Ordering::Relaxed)
 	}
 
+	/// background refreshes that failed.
 	pub fn refresh_failure_count(&self) -> u64 {
 		self.refresh_failures.load(Ordering::Relaxed)
 	}
@@ -609,6 +644,10 @@ impl DnsCache {
 	}
 }
 
+// #endregion
+
+// #region snapshots
+
 fn unix_secs() -> u64 {
 	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
@@ -771,6 +810,10 @@ impl<'a> Reader<'a> {
 	}
 }
 
+// #endregion
+
+// #region TTLs
+
 /// derives a negative-cache TTL from an SOA.
 fn negative_ttl(message: &Message) -> u32 {
 	use hickory_proto::rr::RData;
@@ -797,6 +840,8 @@ fn adjust_ttls(message: &Message, ttl: u32) -> Message {
 	}
 	m
 }
+
+// #endregion
 
 #[cfg(test)]
 mod tests {

@@ -35,10 +35,19 @@ pub mod test_roots {
 	}
 
 	/// registers a DER CA before encrypted transports are initialized.
+	///
+	/// # Panics
+	///
+	/// panics if another thread panicked while registering a CA.
 	pub fn add_trust_root(der: CertificateDer<'static>) {
 		store().lock().unwrap().push(der);
 	}
 
+	/// returns every CA registered with [`add_trust_root`].
+	///
+	/// # Panics
+	///
+	/// panics if another thread panicked while registering a CA.
 	pub fn extra_roots() -> Vec<CertificateDer<'static>> {
 		store().lock().unwrap().clone()
 	}

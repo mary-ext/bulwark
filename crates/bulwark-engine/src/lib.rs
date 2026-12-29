@@ -32,15 +32,25 @@ use crate::clients::{ClientMatcher, ResolvedClient};
 use crate::querylog::{QueryAction, QueryLog, QueryLogEntry};
 use crate::stats::Stats;
 
+// #region state
+
 /// the hot-swappable part of the engine's configuration.
 pub struct EngineState {
+	/// compiled filter rules.
 	pub filter: Arc<FilterEngine>,
+	/// upstream resolvers.
 	pub pool: Arc<UpstreamPool>,
+	/// client names, tags, and policies.
 	pub clients: Arc<ClientMatcher>,
+	/// whether filtering applies at all.
 	pub filtering_enabled: bool,
+	/// how blocked queries are answered.
 	pub blocking_mode: BlockingMode,
+	/// a answer in [`BlockingMode::CustomIp`].
 	pub block_v4: Ipv4Addr,
+	/// AAAA answer in [`BlockingMode::CustomIp`].
 	pub block_v6: Ipv6Addr,
+	/// TTL of synthesized answers, in seconds.
 	pub blocked_ttl: u32,
 }
 
@@ -58,6 +68,10 @@ pub struct Engine {
 	log: Arc<QueryLog>,
 	stats: Arc<Stats>,
 }
+
+// #endregion
+
+// #region helpers
 
 fn now_ms() -> i64 {
 	SystemTime::now()
@@ -227,7 +241,12 @@ fn rtype_label(rt: RecordType) -> Cow<'static, str> {
 	Cow::Borrowed(s)
 }
 
+// #endregion
+
+// #region engine
+
 impl Engine {
+	/// creates an engine from its initial state and shared stores.
 	pub fn new(
 		state: EngineState,
 		cache: Arc<DnsCache>,
@@ -247,12 +266,17 @@ impl Engine {
 		self.state.store(Arc::new(state));
 	}
 
+	/// the response cache.
 	pub fn cache(&self) -> &Arc<DnsCache> {
 		&self.cache
 	}
+
+	/// the query log.
 	pub fn log(&self) -> &Arc<QueryLog> {
 		&self.log
 	}
+
+	/// the query statistics.
 	pub fn stats(&self) -> &Arc<Stats> {
 		&self.stats
 	}
@@ -260,6 +284,8 @@ impl Engine {
 	pub fn clients(&self) -> Arc<ClientMatcher> {
 		self.state.load().clients.clone()
 	}
+
+	/// returns the current upstream pool.
 	pub fn pool(&self) -> Arc<UpstreamPool> {
 		self.state.load().pool.clone()
 	}
@@ -594,12 +620,18 @@ impl Engine {
 	}
 }
 
+// #endregion
+
+// #region ingress
+
 /// parsed query ingress, retaining wire bytes for lazy full parsing.
 #[derive(Clone)]
 pub enum Ingress {
 	/// minimal parse plus original bytes.
 	Fast {
+		/// original query bytes.
 		bytes: Vec<u8>,
+		/// fields read by the minimal parse.
 		parsed: wire::ParsedQuery,
 	},
 	/// fully parsed fallback.
@@ -715,9 +747,15 @@ impl QueryFields {
 	}
 }
 
+// #endregion
+
+// #region response
+
 /// structured or pre-encoded engine response.
 pub enum EngineResponse {
+	/// structured response.
 	Message(Message),
+	/// encoded response.
 	Wire(Vec<u8>),
 }
 
@@ -740,6 +778,10 @@ impl EngineResponse {
 	}
 }
 
+// #endregion
+
+// #region log builder
+
 /// query-log fields accumulated during processing.
 struct LogBuilder {
 	client_ip: IpAddr,
@@ -761,6 +803,8 @@ impl LogBuilder {
 		}
 	}
 }
+
+// #endregion
 
 #[cfg(test)]
 mod tests;
