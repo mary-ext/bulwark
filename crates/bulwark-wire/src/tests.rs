@@ -6,7 +6,9 @@ use hickory_proto::op::{Edns, Message as Reference, MessageType, OpCode, Query a
 use hickory_proto::rr::rdata::{A, CNAME, SOA};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 
-use crate::consts::*;
+use crate::consts::{
+	RCODE_FORMERR, RCODE_NOERROR, RCODE_NOTIMP, TYPE_A, TYPE_AAAA, TYPE_HTTPS, TYPE_TXT,
+};
 use crate::message::Message;
 use crate::query::{KeyFlags, Query, QueryKey, Rejection, ReplyTransport};
 use crate::response::{answers, cache_ttl, normalize, Synthesized};
@@ -117,6 +119,12 @@ fn rejects_what_is_not_a_query() {
 	let mut two_questions = valid.clone();
 	two_questions[5] = 2;
 	assert_eq!(rcode(&two_questions), RCODE_FORMERR);
+	// the name points at the header, or at itself.
+	for target in [0, 12] {
+		let mut compressed = valid[..12].to_vec();
+		compressed.extend([1, b'x', 0xC0, target, 0, 1, 0, 1]);
+		assert_eq!(rcode(&compressed), RCODE_FORMERR);
+	}
 	let mut no_question = valid;
 	no_question[5] = 0;
 	assert_eq!(rcode(&no_question), RCODE_FORMERR);
@@ -133,6 +141,9 @@ fn upstream_query_matches_reference() {
 	assert_eq!(m.queries[0].name().to_ascii(), "a.test.");
 	assert!(m.metadata.recursion_desired && m.metadata.checking_disabled);
 	assert!(m.edns.unwrap().flags().dnssec_ok);
+	let m = decode(&key("a.test").to_query_without_edns());
+	assert!(m.edns.is_none());
+	assert_eq!(m.queries[0].name().to_ascii(), "a.test.");
 }
 
 #[test]
@@ -212,6 +223,14 @@ fn oversized_udp_replies_are_truncated() {
 }
 
 #[test]
+fn rejects_overlong_names() {
+	let mut wire = query("a.test.", None).to_vec().unwrap();
+	let label = [&[63][..], &[b'a'; 63]].concat();
+	wire.splice(12..12, label.repeat(4));
+	assert!(matches!(Query::parse(&wire), Err(Rejection::Reply(_))));
+}
+
+#[test]
 fn cache_ttls() {
 	let ttl = |wire: &[u8]| cache_ttl(&Message::parse(wire).unwrap());
 	assert_eq!(ttl(&upstream_response("a.test.", 1)), Some(60));
@@ -277,7 +296,7 @@ fn reads_addresses() {
 	let found: Vec<Vec<std::net::IpAddr>> = Message::parse(&wire)
 		.unwrap()
 		.answers()
-		.map(|r| r.addresses())
+		.map(|r| r.addresses().collect())
 		.collect();
 	let (v4, v6): (std::net::IpAddr, std::net::IpAddr) = (v4.0.into(), v6.0.into());
 	assert_eq!(found, [vec![v4], vec![v6], vec![v4, v6]]);
@@ -310,7 +329,10 @@ fn never_panics_on_corrupt_input() {
 			let q = Query::parse(&valid).unwrap();
 			let reply = q.reply(&stored, Some(1), ReplyTransport::Udp).unwrap();
 			let reply = Message::parse(&reply).unwrap();
-			let _ = reply.records().map(|r| r.addresses().len()).sum::<usize>();
+			let _ = reply
+				.records()
+				.map(|r| r.addresses().count())
+				.sum::<usize>();
 		}
 		if let Ok(q) = Query::parse(&corrupt) {
 			let _ = (q.name(), q.key().name(), q.key().to_query());

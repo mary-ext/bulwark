@@ -2,19 +2,22 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hickory_proto::op::{Message, MessageType, OpCode, Query};
-use hickory_proto::rr::{DNSClass, Name, RData, RecordType};
+use bulwark_wire::consts::{TYPE_A, TYPE_AAAA};
+use bulwark_wire::message::Message;
+use bulwark_wire::query::QueryKey;
 use parking_lot::Mutex;
 
+use crate::connection::{Connection, Dial};
 use crate::error::{Result, UpstreamError};
-use crate::plain::UdpTransport;
-use crate::transport::Transport;
+use crate::udp::UdpDialer;
 
 const CACHE_TTL: Duration = Duration::from_secs(300);
+
+/// time allowed for each server. short enough to try another within one upstream query.
+const SERVER_TIMEOUT: Duration = Duration::from_millis(1500);
 
 struct Entry {
 	ips: Vec<IpAddr>,
@@ -58,12 +61,8 @@ impl Bootstrap {
 			return Ok(ips);
 		}
 
-		let mut ips = Vec::new();
-		for rtype in [RecordType::A, RecordType::AAAA] {
-			if let Ok(found) = self.lookup(host, rtype).await {
-				ips.extend(found);
-			}
-		}
+		let (v4, v6) = tokio::join!(self.lookup(host, TYPE_A), self.lookup(host, TYPE_AAAA));
+		let ips = [v4, v6].concat();
 		if ips.is_empty() {
 			return Err(UpstreamError::Bootstrap(host.to_string()));
 		}
@@ -87,43 +86,37 @@ impl Bootstrap {
 		}
 	}
 
-	async fn lookup(&self, host: &str, rtype: RecordType) -> Result<Vec<IpAddr>> {
-		// echoed response questions are fully qualified.
-		let mut name = Name::from_str(host).map_err(|e| UpstreamError::Proto(e.to_string()))?;
-		name.set_fqdn(true);
-		let mut msg = Message::new(rand::random(), MessageType::Query, OpCode::Query);
-		msg.metadata.recursion_desired = true;
-		let mut q = Query::query(name, rtype);
-		q.set_query_class(DNSClass::IN);
-		msg.queries.push(q);
-
-		let mut last_err = UpstreamError::Bootstrap(host.to_string());
+	/// returns the addresses from the first server that has any.
+	async fn lookup(&self, host: &str, rtype: u16) -> Vec<IpAddr> {
+		let Some(key) = QueryKey::for_name(host, rtype) else {
+			return Vec::new();
+		};
+		let query = key.to_query();
 		for server in &self.servers {
-			let udp = UdpTransport::new(*server);
-			match tokio::time::timeout(Duration::from_secs(5), udp.query(&msg)).await {
-				Ok(Ok(resp)) => {
-					let ips = extract_ips(&resp);
+			match tokio::time::timeout(SERVER_TIMEOUT, ask(*server, &query)).await {
+				Ok(Ok(response)) => {
+					let ips = addresses(&response);
 					if !ips.is_empty() {
-						return Ok(ips);
+						return ips;
 					}
 				}
-				Ok(Err(e)) => last_err = e,
-				Err(_) => last_err = UpstreamError::Timeout,
+				Ok(Err(e)) => tracing::debug!(%server, host, error = %e, "bootstrap query failed"),
+				Err(_) => tracing::debug!(%server, host, "bootstrap query timed out"),
 			}
 		}
-		Err(last_err)
+		Vec::new()
 	}
 }
 
-fn extract_ips(msg: &Message) -> Vec<IpAddr> {
-	msg.answers
-		.iter()
-		.filter_map(|r| match &r.data {
-			RData::A(a) => Some(IpAddr::V4(a.0)),
-			RData::AAAA(a) => Some(IpAddr::V6(a.0)),
-			_ => None,
-		})
-		.collect()
+async fn ask(server: SocketAddr, query: &[u8]) -> Result<Vec<u8>> {
+	UdpDialer.dial(server).await?.exchange(query).await
+}
+
+fn addresses(response: &[u8]) -> Vec<IpAddr> {
+	let Some(message) = Message::parse(response) else {
+		return Vec::new();
+	};
+	message.answers().flat_map(|r| r.addresses()).collect()
 }
 
 /// shared bootstrap handle.

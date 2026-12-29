@@ -4,7 +4,6 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,18 +11,21 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use bulwark_config::BlockingMode;
+use bulwark_engine::block::BlockSettings;
 use bulwark_engine::cache::{CacheSettings, DnsCache};
 use bulwark_engine::clients::ClientMatcher;
 use bulwark_engine::querylog::{QueryLog, QueryLogSettings};
 use bulwark_engine::stats::{Stats, StatsSettings};
-use bulwark_engine::{Engine, EngineState, Ingress};
+use bulwark_engine::{Engine, EngineState};
 use bulwark_filter::engine::FilterEngine;
 use bulwark_filter::list::Compiler;
 use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
+use bulwark_wire::consts::TYPE_A;
+use bulwark_wire::query::{QueryKey, ReplyTransport};
 use bytes::Bytes;
-use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::op::{Message, MessageType, ResponseCode};
 use hickory_proto::rr::rdata::A;
-use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
+use hickory_proto::rr::{RData, Record};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -77,18 +79,8 @@ async fn write_prefixed<W: AsyncWriteExt + Unpin>(w: &mut W, msg: &[u8]) -> std:
 	w.flush().await
 }
 
-fn query(name: &str, rtype: RecordType) -> Message {
-	let mut m = Message::new(rand::random(), MessageType::Query, OpCode::Query);
-	m.metadata.recursion_desired = true;
-	let fqdn = if name.ends_with('.') {
-		name.to_string()
-	} else {
-		format!("{name}.")
-	};
-	let mut q = Query::query(Name::from_str(&fqdn).unwrap(), rtype);
-	q.set_query_class(DNSClass::IN);
-	m.queries.push(q);
-	m
+fn query(name: &str) -> QueryKey {
+	QueryKey::for_name(name, TYPE_A).unwrap()
 }
 
 fn local() -> IpAddr {
@@ -415,7 +407,7 @@ fn report(label: &str, mut ns: Vec<u64>) {
 	);
 }
 
-async fn build_pool(spec: &str) -> Arc<UpstreamPool> {
+fn build_pool(spec: &str) -> Arc<UpstreamPool> {
 	Arc::new(
 		UpstreamPool::build(
 			&[PoolEntry {
@@ -425,21 +417,16 @@ async fn build_pool(spec: &str) -> Arc<UpstreamPool> {
 			PoolSettings {
 				query_timeout: Duration::from_secs(5),
 				bootstrap: vec![],
-				..Default::default()
 			},
 		)
-		.await
 		.unwrap_or_else(|e| panic!("build pool for {spec}: {e}")),
 	)
 }
 async fn measure_transport(name: &str, spec: &str, n: usize, concurrency: usize) {
 	println!("\n-- {name}  ({spec}) --");
-	let pool = build_pool(spec).await;
+	let pool = build_pool(spec);
 	let t = Instant::now();
-	match pool
-		.resolve(&query("cold-start.bench.example", RecordType::A))
-		.await
-	{
+	match pool.resolve(&query("cold-start.bench.example")).await {
 		Ok(_) => println!(
 			"    {:<26} {:>8.1}µs",
 			"handshake (first query)",
@@ -452,10 +439,10 @@ async fn measure_transport(name: &str, spec: &str, n: usize, concurrency: usize)
 	}
 	let mut ns = Vec::with_capacity(n);
 	for i in 0..n {
-		let q = query(
-			&format!("w{i}-{}.warm.bench.example", rand::random::<u32>()),
-			RecordType::A,
-		);
+		let q = query(&format!(
+			"w{i}-{}.warm.bench.example",
+			rand::random::<u32>()
+		));
 		let t = Instant::now();
 		if pool.resolve(&q).await.is_ok() {
 			ns.push(t.elapsed().as_nanos() as u64);
@@ -477,10 +464,10 @@ async fn measure_transport(name: &str, spec: &str, n: usize, concurrency: usize)
 				if i >= n {
 					break;
 				}
-				let q = query(
-					&format!("c{i}-{}.conc.bench.example", rand::random::<u32>()),
-					RecordType::A,
-				);
+				let q = query(&format!(
+					"c{i}-{}.conc.bench.example",
+					rand::random::<u32>()
+				));
 				let t = Instant::now();
 				if pool.resolve(&q).await.is_ok() {
 					local_lat.push(t.elapsed().as_nanos() as u64);
@@ -502,16 +489,18 @@ async fn measure_transport(name: &str, spec: &str, n: usize, concurrency: usize)
 	report("concurrent latency", lat);
 }
 async fn whole_chain(name: &str, spec: &str, filter: Arc<FilterEngine>, n: usize) {
-	let pool = build_pool(spec).await;
+	let pool = build_pool(spec);
 	let state = EngineState {
 		filter,
 		pool,
 		clients: Arc::new(ClientMatcher::default()),
 		filtering_enabled: true,
-		blocking_mode: BlockingMode::NxDomain,
-		block_v4: Ipv4Addr::UNSPECIFIED,
-		block_v6: std::net::Ipv6Addr::UNSPECIFIED,
-		blocked_ttl: 10,
+		blocking: BlockSettings {
+			mode: BlockingMode::NxDomain,
+			v4: Ipv4Addr::UNSPECIFIED,
+			v6: std::net::Ipv6Addr::UNSPECIFIED,
+			ttl: 10,
+		},
 	};
 	let engine = Engine::new(
 		state,
@@ -526,23 +515,18 @@ async fn whole_chain(name: &str, spec: &str, filter: Arc<FilterEngine>, n: usize
 			..Default::default()
 		})),
 	);
-	let ingress = |m: Message| Ingress::parse(&m.to_vec().unwrap()).expect("decodable query");
 	for _ in 0..(n / 10).max(1) {
-		let q = query(
-			&format!("warm-{}.chain.example", rand::random::<u32>()),
-			RecordType::A,
-		);
-		let _ = engine.handle(ingress(q), local()).await;
+		let q = query(&format!("warm-{}.chain.example", rand::random::<u32>()));
+		let _ = engine
+			.handle(&q.to_query(), local(), ReplyTransport::Udp)
+			.await;
 	}
 	let mut ns = Vec::with_capacity(n);
 	for i in 0..n {
-		let q = query(
-			&format!("u{i}-{}.chain.example", rand::random::<u32>()),
-			RecordType::A,
-		);
-		let ing = ingress(q);
+		let q = query(&format!("u{i}-{}.chain.example", rand::random::<u32>()));
+		let q = q.to_query();
 		let t = Instant::now();
-		let _ = engine.handle(ing, local()).await;
+		let _ = engine.handle(&q, local(), ReplyTransport::Udp).await;
 		ns.push(t.elapsed().as_nanos() as u64);
 	}
 	report(&format!("whole-chain [{name}]"), ns);

@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
+use hickory_proto::op::{Message, ResponseCode};
+use hickory_proto::rr::RecordType;
 use serde::{Deserialize, Serialize};
 
 /// query outcome and associated data.
@@ -57,7 +59,7 @@ pub struct QueryLogEntry {
 	/// response code label.
 	pub rcode: Cow<'static, str>,
 	/// short answer summaries, such as `A 1.2.3.4`.
-	pub answers: Arc<[String]>,
+	pub answers: Vec<String>,
 	/// whole-query processing time in milliseconds.
 	pub elapsed_ms: f64,
 }
@@ -74,7 +76,7 @@ impl QueryLogEntry {
 			action: QueryAction::Cached,
 			allowlisted: false,
 			rcode: Cow::Borrowed(""),
-			answers: Arc::from([]),
+			answers: Vec::new(),
 			elapsed_ms: 0.0,
 		}
 	}
@@ -109,11 +111,45 @@ impl QueryLogEntry {
 			_ => None,
 		}
 	}
+}
 
-	/// true if the query was served from cache.
-	pub fn cached(&self) -> bool {
-		matches!(self.action, QueryAction::Cached)
-	}
+/// label of a response code.
+pub fn rcode_label(rcode: u8) -> Cow<'static, str> {
+	let label = match ResponseCode::from_low(rcode) {
+		ResponseCode::NoError => "NOERROR",
+		ResponseCode::FormErr => "FORMERR",
+		ResponseCode::ServFail => "SERVFAIL",
+		ResponseCode::NXDomain => "NXDOMAIN",
+		ResponseCode::NotImp => "NOTIMP",
+		ResponseCode::Refused => "REFUSED",
+		other => return format!("{other:?}").to_uppercase().into(),
+	};
+	label.into()
+}
+
+/// label of a record type.
+pub fn rtype_label(rtype: u16) -> Cow<'static, str> {
+	// the types that make up nearly all queries.
+	let label = match RecordType::from(rtype) {
+		RecordType::A => "A",
+		RecordType::AAAA => "AAAA",
+		RecordType::HTTPS => "HTTPS",
+		RecordType::PTR => "PTR",
+		RecordType::SRV => "SRV",
+		RecordType::TXT => "TXT",
+		other => return other.to_string().into(),
+	};
+	label.into()
+}
+
+/// describes each answer in an encoded response, such as `A 1.2.3.4`.
+pub fn summarize_answers(response: &[u8]) -> Vec<String> {
+	let answers = Message::from_vec(response).map(|m| m.answers);
+	answers
+		.unwrap_or_default()
+		.iter()
+		.map(|r| format!("{} {}", r.record_type(), r.data))
+		.collect()
 }
 
 /// filter for querying the log.
@@ -282,7 +318,7 @@ mod wire_tests {
 			},
 			allowlisted: false,
 			rcode: "NXDOMAIN".into(),
-			answers: Arc::from([]),
+			answers: Vec::new(),
 			elapsed_ms: 0.5,
 		};
 

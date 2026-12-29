@@ -1,334 +1,276 @@
-//! blocked, rewritten, and error response synthesis.
+//! blocked and rewritten response synthesis.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::str::FromStr;
 use std::sync::LazyLock;
 
 use bulwark_config::BlockingMode;
 use bulwark_filter::rule::{RewriteData, RewriteRcode};
-use hickory_proto::op::{Message, MessageType, ResponseCode};
-use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, PTR, SOA, TXT};
-use hickory_proto::rr::{Name, RData, Record, RecordType};
-use hickory_proto::serialize::txt::ParseError;
+use bulwark_wire::consts::{
+	RCODE_NOERROR, RCODE_NXDOMAIN, RCODE_REFUSED, RCODE_SERVFAIL, TYPE_A, TYPE_AAAA, TYPE_CNAME,
+	TYPE_MX, TYPE_PTR, TYPE_SOA, TYPE_TXT,
+};
+use bulwark_wire::message::Message;
+use bulwark_wire::name;
+use bulwark_wire::query::QueryKey;
+use bulwark_wire::response::Synthesized;
 
-/// builds a response shell from the query.
-fn base(query: &Message) -> Message {
-	let mut m = Message::new(
-		query.metadata.id,
-		MessageType::Response,
-		query.metadata.op_code,
-	);
-	m.metadata.recursion_desired = query.metadata.recursion_desired;
-	m.metadata.recursion_available = true;
-	for q in &query.queries {
-		m.queries.push(q.clone());
-	}
-	if let Some(edns) = &query.edns {
-		m.set_edns(edns.clone());
-	}
-	m
+/// how blocked queries are answered.
+#[derive(Debug, Clone, Copy)]
+pub struct BlockSettings {
+	/// kind of answer.
+	pub mode: BlockingMode,
+	/// a answer in [`BlockingMode::CustomIp`].
+	pub v4: Ipv4Addr,
+	/// AAAA answer in [`BlockingMode::CustomIp`].
+	pub v6: Ipv6Addr,
+	/// TTL of synthesized answers, in seconds.
+	pub ttl: u32,
 }
 
-fn qtype(query: &Message) -> RecordType {
-	query
-		.queries
-		.first()
-		.map(|q| q.query_type())
-		.unwrap_or(RecordType::A)
-}
-
-fn qname(query: &Message) -> Name {
-	query
-		.queries
-		.first()
-		.map(|q| q.name().clone())
-		.unwrap_or_else(Name::root)
-}
-
-/// returns the address record answering the question, if it asks for an address.
-fn address_record(query: &Message, ttl: u32, v4: Ipv4Addr, v6: Ipv6Addr) -> Option<Record> {
-	let rdata = match qtype(query) {
-		RecordType::A => RData::A(A(v4)),
-		RecordType::AAAA => RData::AAAA(AAAA(v6)),
-		_ => return None,
+/// answers an address query with the address of the matching family, and others with no data.
+fn address_response(key: &QueryKey, ttl: u32, v4: Ipv4Addr, v6: Ipv6Addr) -> Vec<u8> {
+	let response = Synthesized::new(key, RCODE_NOERROR);
+	let response = match key.rtype() {
+		TYPE_A => response.answer(TYPE_A, ttl, &v4.octets()),
+		TYPE_AAAA => response.answer(TYPE_AAAA, ttl, &v6.octets()),
+		_ => response,
 	};
-	Some(Record::from_rdata(qname(query), ttl, rdata))
+	response.finish()
 }
 
-/// builds an SOA for negative caching (RFC 2308).
-fn negative_soa(name: Name, ttl: u32) -> Record {
-	static MNAME: LazyLock<Name> = LazyLock::new(|| {
-		Name::from_str("fake-for-negative-caching.bulwark.invalid.")
-			.unwrap_or_else(|_| Name::root())
+/// answers without records, but with an SOA so that clients cache the answer (RFC 2308).
+fn negative_response(key: &QueryKey, rcode: u8, ttl: u32) -> Vec<u8> {
+	static NAMES: LazyLock<Vec<u8>> = LazyLock::new(|| {
+		[
+			"fake-for-negative-caching.bulwark.invalid",
+			"hostmaster.bulwark.invalid",
+		]
+		.into_iter()
+		.filter_map(name::encode)
+		.collect::<Vec<_>>()
+		.concat()
 	});
-	static RNAME: LazyLock<Name> = LazyLock::new(|| {
-		Name::from_str("hostmaster.bulwark.invalid.").unwrap_or_else(|_| Name::root())
-	});
-	// SOA timers are signed in hickory.
-	let secs = i32::try_from(ttl).unwrap_or(i32::MAX);
-	let soa = SOA::new(
-		MNAME.clone(),
-		RNAME.clone(),
-		1,                       // serial
-		secs,                    // refresh
-		secs,                    // retry
-		secs.saturating_mul(10), // expire
-		ttl,                     // minimum — drives the negative-cache TTL
-	);
-	Record::from_rdata(name, ttl, RData::SOA(soa))
+	let mut soa = NAMES.clone();
+	// serial, refresh, retry, expire, and the minimum, which is the negative-cache TTL.
+	for field in [1, ttl, ttl, ttl.saturating_mul(10), ttl] {
+		soa.extend(field.to_be_bytes());
+	}
+	Synthesized::new(key, rcode)
+		.authority(TYPE_SOA, ttl, &soa)
+		.finish()
 }
 
 /// synthesize a blocked response per the configured [`BlockingMode`].
-pub fn block_response(
-	query: &Message,
-	mode: BlockingMode,
-	custom_v4: Ipv4Addr,
-	custom_v6: Ipv6Addr,
-	ttl: u32,
-) -> Message {
-	let mut m = base(query);
+pub fn block_response(key: &QueryKey, settings: &BlockSettings) -> Vec<u8> {
+	let BlockSettings { mode, v4, v6, ttl } = *settings;
 	match mode {
-		BlockingMode::NxDomain => {
-			m.metadata.response_code = ResponseCode::NXDomain;
-			m.authorities.push(negative_soa(qname(query), ttl));
+		BlockingMode::NxDomain => negative_response(key, RCODE_NXDOMAIN, ttl),
+		BlockingMode::NoData => negative_response(key, RCODE_NOERROR, ttl),
+		BlockingMode::Refused => Synthesized::new(key, RCODE_REFUSED).finish(),
+		BlockingMode::NullIp => {
+			address_response(key, ttl, Ipv4Addr::UNSPECIFIED, Ipv6Addr::UNSPECIFIED)
 		}
-		BlockingMode::Refused => m.metadata.response_code = ResponseCode::Refused,
-		// NOERROR, empty + SOA
-		BlockingMode::NoData => m.authorities.push(negative_soa(qname(query), ttl)),
-		BlockingMode::NullIp => m.answers.extend(address_record(
-			query,
-			ttl,
-			Ipv4Addr::UNSPECIFIED,
-			Ipv6Addr::UNSPECIFIED,
-		)),
-		BlockingMode::CustomIp => {
-			m.answers
-				.extend(address_record(query, ttl, custom_v4, custom_v6));
-		}
+		BlockingMode::CustomIp => address_response(key, ttl, v4, v6),
 	}
-	m
 }
 
-/// builds TXT data, splitting text that exceeds the limit of a single character-string.
-fn txt_from_text(text: &str) -> Result<TXT, ParseError> {
+/// encodes TXT data, splitting text that exceeds the limit of a single character-string.
+fn txt_data(text: &str) -> Vec<u8> {
 	const MAX_CHARACTER_STRING: usize = 255;
-	let strings: Vec<&[u8]> = match text.as_bytes() {
+	if text.is_empty() {
 		// a TXT record needs at least one string, even if empty.
-		[] => vec![&[]],
-		bytes => bytes.chunks(MAX_CHARACTER_STRING).collect(),
-	};
-	TXT::try_new(strings.into_iter())
+		return vec![0];
+	}
+	let mut data = Vec::with_capacity(text.len() + 1);
+	for chunk in text.as_bytes().chunks(MAX_CHARACTER_STRING) {
+		data.extend(u8::try_from(chunk.len()));
+		data.extend_from_slice(chunk);
+	}
+	data
 }
 
 /// result of rewrite synthesis.
 pub enum Rewritten {
 	/// the response is complete.
-	Done(Message),
-	/// a CNAME was inserted; resolve `target` and append A/AAAA answers.
+	Done(Vec<u8>),
+	/// the response holds a CNAME, to be followed by the target's addresses.
 	ResolveCname {
-		/// response so far, answering with the CNAME.
-		message: Message,
-		/// name left to resolve.
-		target: Name,
+		/// response so far.
+		response: Synthesized,
+		/// the target's address query.
+		target: QueryKey,
 	},
 }
 
-/// synthesize a response for a `$dnsrewrite` / hosts rewrite.
-pub fn rewrite_response(query: &Message, data: &RewriteData, ttl: u32) -> Rewritten {
-	let mut m = base(query);
-	let name = qname(query);
-	let qt = qtype(query);
-	match data {
-		RewriteData::A(ip) => {
-			if qt == RecordType::A {
-				m.answers
-					.push(Record::from_rdata(name, ttl, RData::A(A(*ip))));
-			}
-			Rewritten::Done(m)
-		}
-		RewriteData::Aaaa(ip) => {
-			if qt == RecordType::AAAA {
-				m.answers
-					.push(Record::from_rdata(name, ttl, RData::AAAA(AAAA(*ip))));
-			}
-			Rewritten::Done(m)
-		}
-		RewriteData::Txt(text) => {
-			if qt == RecordType::TXT {
-				// text too long for any DNS message is answered with no data.
-				if let Ok(txt) = txt_from_text(text) {
-					m.answers
-						.push(Record::from_rdata(name, ttl, RData::TXT(txt)));
-				}
-			}
-			Rewritten::Done(m)
-		}
+/// synthesize a response for a `$dnsrewrite` / hosts rewrite. queries for other record types than the
+/// rewrite's are answered with no data.
+pub fn rewrite_response(key: &QueryKey, data: &RewriteData, ttl: u32) -> Rewritten {
+	let (rtype, record) = match data {
+		RewriteData::A(ip) => (TYPE_A, Some(ip.octets().to_vec())),
+		RewriteData::Aaaa(ip) => (TYPE_AAAA, Some(ip.octets().to_vec())),
+		RewriteData::Txt(text) => (TYPE_TXT, Some(txt_data(text))),
 		RewriteData::Mx {
 			preference,
 			exchange,
 		} => {
-			if qt == RecordType::MX {
-				let ex = Name::from_str(exchange).unwrap_or_else(|_| Name::root());
-				m.answers.push(Record::from_rdata(
-					name,
-					ttl,
-					RData::MX(MX::new(*preference, ex)),
-				));
-			}
-			Rewritten::Done(m)
+			let exchange = name::encode(exchange);
+			let data = exchange.map(|e| [preference.to_be_bytes().to_vec(), e].concat());
+			(TYPE_MX, data)
 		}
-		RewriteData::Ptr(target) => {
-			if qt == RecordType::PTR {
-				let t = Name::from_str(target).unwrap_or_else(|_| Name::root());
-				m.answers
-					.push(Record::from_rdata(name, ttl, RData::PTR(PTR(t))));
-			}
-			Rewritten::Done(m)
-		}
-		RewriteData::Rcode(rc) => {
-			m.metadata.response_code = match rc {
-				RewriteRcode::NoError => ResponseCode::NoError,
-				RewriteRcode::NxDomain => ResponseCode::NXDomain,
-				RewriteRcode::Refused => ResponseCode::Refused,
-				RewriteRcode::ServFail => ResponseCode::ServFail,
+		RewriteData::Ptr(target) => (TYPE_PTR, name::encode(target)),
+		RewriteData::Rcode(rcode) => {
+			let rcode = match rcode {
+				RewriteRcode::NoError => RCODE_NOERROR,
+				RewriteRcode::NxDomain => RCODE_NXDOMAIN,
+				RewriteRcode::Refused => RCODE_REFUSED,
+				RewriteRcode::ServFail => RCODE_SERVFAIL,
 			};
-			Rewritten::Done(m)
+			return Rewritten::Done(Synthesized::new(key, rcode).finish());
 		}
 		RewriteData::Cname(target) => {
-			let target_name = Name::from_str(target).unwrap_or_else(|_| Name::root());
-			m.answers.push(Record::from_rdata(
-				name,
-				ttl,
-				RData::CNAME(CNAME(target_name.clone())),
-			));
-			if matches!(qt, RecordType::A | RecordType::AAAA) {
-				Rewritten::ResolveCname {
-					message: m,
-					target: target_name,
-				}
-			} else {
-				Rewritten::Done(m)
+			let mut response = Synthesized::new(key, RCODE_NOERROR);
+			if let Some(name) = name::encode(target) {
+				response = response.answer(TYPE_CNAME, ttl, &name);
 			}
+			let wants_address = matches!(key.rtype(), TYPE_A | TYPE_AAAA);
+			let target = QueryKey::for_name(target, key.rtype()).filter(|_| wants_address);
+			return match target {
+				Some(target) => Rewritten::ResolveCname { response, target },
+				None => Rewritten::Done(response.finish()),
+			};
 		}
+	};
+	let mut response = Synthesized::new(key, RCODE_NOERROR);
+	if let Some(record) = record.filter(|_| key.rtype() == rtype) {
+		response = response.answer(rtype, ttl, &record);
 	}
+	Rewritten::Done(response.finish())
 }
 
-/// builds an error response.
-pub fn error_response(query: &Message, rcode: ResponseCode) -> Message {
-	let mut m = base(query);
-	m.metadata.response_code = rcode;
-	m
+/// appends the addresses in `resolved`, and the aliases leading to them.
+pub fn append_addresses(response: Synthesized, resolved: &[u8]) -> Synthesized {
+	let Some(message) = Message::parse(resolved) else {
+		return response;
+	};
+	message.answers().fold(response, |response, record| {
+		let data = match record.rtype {
+			TYPE_A | TYPE_AAAA => Some(record.data.to_vec()),
+			TYPE_CNAME => name::expand(resolved, record.data_offset),
+			_ => None,
+		};
+		match (name::expand(resolved, record.start), data) {
+			(Some(owner), Some(data)) => {
+				response.answer_from(&owner, record.rtype, record.ttl, &data)
+			}
+			_ => response,
+		}
+	})
 }
 
 #[cfg(test)]
 mod tests {
+	use bulwark_wire::consts::TYPE_HTTPS;
+	use hickory_proto::op::{Message as Reference, ResponseCode};
+	use hickory_proto::rr::RData;
+
 	use super::*;
-	use hickory_proto::op::{OpCode, Query};
-	use hickory_proto::rr::DNSClass;
 
-	fn query(name: &str, rtype: RecordType) -> Message {
-		let mut m = Message::new(7, MessageType::Query, OpCode::Query);
-		let mut q = Query::query(Name::from_str(name).unwrap(), rtype);
-		q.set_query_class(DNSClass::IN);
-		m.queries.push(q);
-		m
+	fn key(rtype: u16) -> QueryKey {
+		QueryKey::for_name("a.com", rtype).unwrap()
 	}
 
-	#[test]
-	fn nxdomain_block() {
-		let r = block_response(
-			&query("a.com.", RecordType::A),
-			BlockingMode::NxDomain,
-			Ipv4Addr::UNSPECIFIED,
-			Ipv6Addr::UNSPECIFIED,
-			10,
-		);
-		assert_eq!(r.metadata.response_code, ResponseCode::NXDomain);
-		assert_eq!(r.metadata.id, 7);
+	fn block(rtype: u16, mode: BlockingMode) -> Reference {
+		let settings = BlockSettings {
+			mode,
+			v4: Ipv4Addr::new(10, 0, 0, 1),
+			v6: Ipv6Addr::LOCALHOST,
+			ttl: 42,
+		};
+		Reference::from_vec(&block_response(&key(rtype), &settings)).unwrap()
 	}
 
-	#[test]
-	fn nxdomain_and_nodata_carry_soa_for_negative_caching() {
-		for mode in [BlockingMode::NxDomain, BlockingMode::NoData] {
-			let r = block_response(
-				&query("a.com.", RecordType::A),
-				mode,
-				Ipv4Addr::UNSPECIFIED,
-				Ipv6Addr::UNSPECIFIED,
-				42,
-			);
-			assert_eq!(r.authorities.len(), 1, "{mode:?} should carry an SOA");
-			match &r.authorities[0].data {
-				RData::SOA(soa) => {
-					assert_eq!(soa.minimum, 42, "SOA minimum drives the negative-cache TTL")
-				}
-				other => panic!("expected SOA authority, got {other:?}"),
-			}
-			assert_eq!(r.authorities[0].ttl, 42);
+	fn rewrite(rtype: u16, data: RewriteData) -> Reference {
+		match rewrite_response(&key(rtype), &data, 30) {
+			Rewritten::Done(response) => Reference::from_vec(&response).unwrap(),
+			Rewritten::ResolveCname { .. } => panic!("expected a complete response"),
 		}
 	}
 
 	#[test]
-	fn null_ip_block_a() {
-		let r = block_response(
-			&query("a.com.", RecordType::A),
-			BlockingMode::NullIp,
-			Ipv4Addr::UNSPECIFIED,
-			Ipv6Addr::UNSPECIFIED,
-			10,
-		);
-		assert_eq!(r.answers.len(), 1);
-		assert!(matches!(&r.answers[0].data, RData::A(A(ip)) if ip.is_unspecified()));
+	fn negative_blocks_carry_an_soa() {
+		for (mode, rcode) in [
+			(BlockingMode::NxDomain, ResponseCode::NXDomain),
+			(BlockingMode::NoData, ResponseCode::NoError),
+		] {
+			let r = block(TYPE_A, mode);
+			assert_eq!(r.metadata.response_code, rcode);
+			assert!(r.answers.is_empty());
+			assert_eq!(r.authorities[0].ttl, 42);
+			let RData::SOA(soa) = &r.authorities[0].data else {
+				panic!("expected an SOA");
+			};
+			assert_eq!(soa.minimum, 42, "drives the negative-cache TTL");
+		}
 	}
 
 	#[test]
-	fn null_ip_block_aaaa_for_a_query_is_nodata() {
-		let r = block_response(
-			&query("a.com.", RecordType::HTTPS),
-			BlockingMode::NullIp,
-			Ipv4Addr::UNSPECIFIED,
-			Ipv6Addr::UNSPECIFIED,
-			10,
-		);
+	fn address_blocks_match_the_query_type() {
+		let r = block(TYPE_A, BlockingMode::NullIp);
+		assert!(matches!(&r.answers[0].data, RData::A(ip) if ip.is_unspecified()));
+		let r = block(TYPE_AAAA, BlockingMode::CustomIp);
+		assert!(matches!(&r.answers[0].data, RData::AAAA(ip) if ip.is_loopback()));
+		let r = block(TYPE_HTTPS, BlockingMode::NullIp);
 		assert!(r.answers.is_empty());
 		assert_eq!(r.metadata.response_code, ResponseCode::NoError);
 	}
 
 	#[test]
-	fn rewrite_a() {
+	fn rewrites_answer_only_their_type() {
 		let data = RewriteData::A(Ipv4Addr::new(1, 2, 3, 4));
-		match rewrite_response(&query("a.com.", RecordType::A), &data, 30) {
-			Rewritten::Done(m) => assert_eq!(m.answers.len(), 1),
-			_ => panic!("expected done"),
-		}
+		assert_eq!(rewrite(TYPE_A, data.clone()).answers.len(), 1);
+		assert!(rewrite(TYPE_AAAA, data).answers.is_empty());
+
+		let mx = RewriteData::Mx {
+			preference: 10,
+			exchange: "mail.test".into(),
+		};
+		let r = rewrite(TYPE_MX, mx);
+		assert_eq!(r.answers[0].data.to_string(), "10 mail.test.");
+		let r = rewrite(TYPE_PTR, RewriteData::Ptr("host.test".into()));
+		assert_eq!(r.answers[0].data.to_string(), "host.test.");
 	}
 
 	#[test]
 	fn rewrite_txt_splits_long_text() {
 		for (len, strings) in [(0, 1), (255, 1), (256, 2), (600, 3)] {
 			let text = "x".repeat(len);
-			let data = RewriteData::Txt(text.clone());
-			let Rewritten::Done(m) = rewrite_response(&query("a.com.", RecordType::TXT), &data, 30)
-			else {
-				panic!("expected done");
-			};
-			let decoded = Message::from_vec(&m.to_vec().unwrap()).unwrap();
-			let RData::TXT(txt) = &decoded.answers[0].data else {
+			let r = rewrite(TYPE_TXT, RewriteData::Txt(text.clone()));
+			let RData::TXT(txt) = &r.answers[0].data else {
 				panic!("expected TXT");
 			};
 			assert_eq!(txt.txt_data.len(), strings, "{len} bytes");
 			assert_eq!(txt.txt_data.concat(), text.as_bytes());
 		}
+		let r = rewrite(TYPE_TXT, RewriteData::Txt("x".repeat(70_000)));
+		assert!(r.answers.is_empty(), "too long for any message");
 	}
 
 	#[test]
-	fn rewrite_cname_requests_resolution() {
-		let data = RewriteData::Cname("target.example.net.".into());
-		match rewrite_response(&query("a.com.", RecordType::A), &data, 30) {
-			Rewritten::ResolveCname { target, .. } => {
-				assert_eq!(target.to_ascii(), "target.example.net.")
-			}
-			_ => panic!("expected cname resolution"),
-		}
+	fn cname_rewrite_is_followed_for_addresses() {
+		let data = RewriteData::Cname("target.example.net".into());
+		let Rewritten::ResolveCname { response, target } =
+			rewrite_response(&key(TYPE_A), &data, 30)
+		else {
+			panic!("expected cname resolution");
+		};
+		assert_eq!(target.name(), "target.example.net");
+		let resolved = Synthesized::new(&target, RCODE_NOERROR)
+			.answer(TYPE_A, 60, &[1, 2, 3, 4])
+			.finish();
+		let response = append_addresses(response, &resolved).finish();
+		let r = Reference::from_vec(&response).unwrap();
+		assert_eq!(r.answers.len(), 2);
+		assert_eq!(r.answers[1].name.to_ascii(), "target.example.net.");
+		assert_eq!(rewrite(TYPE_TXT, data).answers.len(), 1);
 	}
 }

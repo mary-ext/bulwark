@@ -1,6 +1,5 @@
 //! falls back from an advertised HTTP/3 endpoint that never answers.
 
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,9 +9,10 @@ use bulwark_upstream::doh::DohTransport;
 use bulwark_upstream::spec::UpstreamSpec;
 use bulwark_upstream::tlsconf::test_roots::add_trust_root;
 use bulwark_upstream::transport::Transport;
+use bulwark_wire::consts::TYPE_A;
+use bulwark_wire::query::QueryKey;
 use bytes::Bytes;
-use hickory_proto::op::{Message, MessageType, OpCode, Query};
-use hickory_proto::rr::{Name, RecordType};
+use hickory_proto::op::{Message, MessageType};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls_pki_types::PrivateKeyDer;
@@ -82,11 +82,10 @@ fn blackhole(socket: UdpSocket) -> Arc<AtomicU64> {
 	received
 }
 
-fn query() -> Message {
-	let mut message = Message::new(7, MessageType::Query, OpCode::Query);
-	let name = Name::from_str("example.com.").unwrap();
-	message.queries.push(Query::query(name, RecordType::A));
-	message
+fn query() -> Vec<u8> {
+	QueryKey::for_name("example.com", TYPE_A)
+		.unwrap()
+		.to_query()
 }
 
 #[tokio::test]
@@ -97,7 +96,7 @@ async fn stalled_h3_falls_back_within_the_query_and_is_not_retried() {
 	serve_h2(listener).await;
 
 	let spec = UpstreamSpec::parse(&format!("https://{addr}/dns-query")).unwrap();
-	let transport = DohTransport::new(spec, Arc::new(Bootstrap::new(Vec::new())));
+	let transport = DohTransport::new(&spec, Arc::new(Bootstrap::new(Vec::new())));
 
 	transport.query(&query()).await.unwrap();
 	assert_eq!(

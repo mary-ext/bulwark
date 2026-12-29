@@ -73,19 +73,17 @@ fn address_hints(data: &[u8]) -> Vec<IpAddr> {
 
 impl Record<'_> {
 	/// the addresses in an address record or in the hints of a service binding.
-	pub fn addresses(&self) -> Vec<IpAddr> {
-		match self.rtype {
-			TYPE_A => <[u8; 4]>::try_from(self.data)
-				.map(IpAddr::from)
-				.into_iter()
-				.collect(),
-			TYPE_AAAA => <[u8; 16]>::try_from(self.data)
-				.map(IpAddr::from)
-				.into_iter()
-				.collect(),
+	pub fn addresses(&self) -> impl Iterator<Item = IpAddr> {
+		let address = match self.rtype {
+			TYPE_A => <[u8; 4]>::try_from(self.data).map(IpAddr::from).ok(),
+			TYPE_AAAA => <[u8; 16]>::try_from(self.data).map(IpAddr::from).ok(),
+			_ => None,
+		};
+		let hints = match self.rtype {
 			TYPE_HTTPS | TYPE_SVCB => address_hints(self.data),
 			_ => Vec::new(),
-		}
+		};
+		address.into_iter().chain(hints)
 	}
 
 	/// offset after the record.
@@ -106,7 +104,8 @@ impl<'a> Message<'a> {
 	pub fn parse(buf: &'a [u8]) -> Option<Self> {
 		let question_end = match read_u16(buf, 4)? {
 			0 => HEADER_LEN,
-			1 => name::skip(buf, HEADER_LEN)? + 4,
+			// there is nothing before the question that its name could point to.
+			1 => name::skip_uncompressed(buf, HEADER_LEN)? + 4,
 			_ => return None,
 		};
 		if buf.len() < question_end {
@@ -122,11 +121,6 @@ impl<'a> Message<'a> {
 		self.buf
 	}
 
-	/// transaction id.
-	pub fn id(&self) -> u16 {
-		u16::from_be_bytes([self.buf[0], self.buf[1]])
-	}
-
 	/// whether the message is a response rather than a query.
 	pub fn is_response(&self) -> bool {
 		self.buf[2] & QR != 0
@@ -135,11 +129,6 @@ impl<'a> Message<'a> {
 	/// whether records are missing because the message was too long for its transport.
 	pub fn is_truncated(&self) -> bool {
 		self.buf[2] & TC != 0
-	}
-
-	/// kind of query; zero for ordinary ones.
-	pub fn opcode(&self) -> u8 {
-		(self.buf[2] >> 3) & 0x0F
 	}
 
 	/// response code, without the EDNS extension.

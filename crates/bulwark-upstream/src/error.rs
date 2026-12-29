@@ -40,6 +40,12 @@ pub enum UpstreamError {
 	InvalidSpec(String),
 }
 
+impl From<std::io::Error> for UpstreamError {
+	fn from(e: std::io::Error) -> Self {
+		Self::Io(e.to_string())
+	}
+}
+
 /// result of an upstream operation.
 pub type Result<T> = std::result::Result<T, UpstreamError>;
 

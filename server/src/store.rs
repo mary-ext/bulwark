@@ -331,11 +331,11 @@ fn row_to_entry(row: &turso::Row) -> turso::Result<QueryLogEntry> {
 		"error" => QueryAction::Error,
 		_ => QueryAction::Cached,
 	};
-	let answers: std::sync::Arc<[String]> = row
+	let answers: Vec<String> = row
 		.get::<String>(11)
 		.ok()
 		.and_then(|s| serde_json::from_str(&s).ok())
-		.unwrap_or_else(|| std::sync::Arc::from([]));
+		.unwrap_or_default();
 	Ok(QueryLogEntry {
 		id: row.get::<i64>(0)? as u64,
 		time_ms: row.get(1)?,
@@ -414,7 +414,7 @@ mod tests {
 			},
 			allowlisted: false,
 			rcode: "NOERROR".into(),
-			answers: std::sync::Arc::from(["A 1.2.3.4".to_string()]),
+			answers: vec!["A 1.2.3.4".into()],
 			elapsed_ms: 0.5,
 		}
 	}

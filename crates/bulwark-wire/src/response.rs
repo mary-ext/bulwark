@@ -16,22 +16,22 @@ pub fn answers(query: &[u8], response: &[u8]) -> bool {
 	let (Some(query), Some(response)) = (Message::parse(query), Message::parse(response)) else {
 		return false;
 	};
-	let same_question = query.question().eq_ignore_ascii_case(response.question());
-	let bare_error = response.question().is_empty() && response.rcode() != RCODE_NOERROR;
-	response.is_response() && (same_question || bare_error)
+	matches_question(&response, query.question())
+}
+
+/// whether a message is a response to a question.
+fn matches_question(message: &Message<'_>, question: &[u8]) -> bool {
+	let same_question = message.question().eq_ignore_ascii_case(question);
+	let bare_error = message.question().is_empty() && message.rcode() != RCODE_NOERROR;
+	message.is_response() && (same_question || bare_error)
 }
 
 /// converts an upstream's response to `key` into its cached form. returns `None` if it is not a
 /// well-formed answer.
 pub fn normalize(response: &[u8], key: &QueryKey) -> Option<Vec<u8>> {
-	let message = Message::parse(response).filter(Message::is_response)?;
+	let message = Message::parse(response).filter(|m| matches_question(m, key.question()))?;
 	if message.question().is_empty() {
-		// an error without its question.
-		return (message.rcode() != RCODE_NOERROR)
-			.then(|| Synthesized::new(key, message.rcode()).finish());
-	}
-	if !message.question().eq_ignore_ascii_case(key.question()) {
-		return None;
+		return Some(Synthesized::new(key, message.rcode()).finish());
 	}
 	// EDNS is negotiated per hop. records after it, if any, are only optional hints.
 	let mut additionals: u16 = 0;

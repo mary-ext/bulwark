@@ -13,11 +13,11 @@ and query logs.
 - **encrypted upstreams** — plain DNS, DNS-over-TLS (RFC 7858), DNS-over-HTTPS (RFC 8484), and
   DNS-over-QUIC (RFC 9250).
 - **polite by design**
-  - a query goes to the **single fastest healthy upstream**, failing over **sequentially** — never
-    fanned out to several upstreams at once.
+  - a query goes to a **single healthy upstream**, usually the fastest. another is asked only once it
+    fails or stays silent for a second — queries are never fanned out up front.
   - identical in-flight queries are **coalesced** (single-flight).
-  - upstreams are ranked by a gentle background probe every ~5 minutes; a failing upstream is
-    rechecked with backoff instead of being hammered.
+  - upstreams are ranked by how fast they answer your actual queries. about 2% of queries go to the
+    others to keep their ranking current; only failing upstreams are probed, with backoff.
 - **caching** — TTL-respecting positive & negative cache, configurable min/max TTL clamps, and
   optional **optimistic caching** (serve-stale with a single background refresh and a **configurable
   bound on staleness**).
@@ -38,6 +38,7 @@ a Cargo workspace of focused, independently-tested crates:
 
 | crate | responsibility |
 |-------|----------------|
+| `bulwark-wire` | reading and editing encoded DNS messages |
 | `bulwark-filter` | rule parsing (AdGuard subset + hosts) and fast matching |
 | `bulwark-upstream` | UDP/TCP/DoT/DoH/DoQ transports, fastest-upstream selection, single-flight, bootstrap |
 | `bulwark-config` | typed config model, defaults, YAML persistence, validation |

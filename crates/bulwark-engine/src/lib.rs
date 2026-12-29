@@ -8,28 +8,27 @@ pub mod clients;
 pub mod querylog;
 pub mod server;
 pub mod stats;
-pub mod wire;
 
-use std::borrow::Cow;
-use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwap;
-use bulwark_config::BlockingMode;
 use bulwark_filter::engine::{FilterEngine, MatchInfo, Verdict};
-use bulwark_filter::rule::ClientInfo;
+use bulwark_filter::rule::{ClientInfo, RewriteData};
 use bulwark_upstream::pool::UpstreamPool;
-use bulwark_upstream::transport::{dnssec_ok, QueryKey};
-use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
-use hickory_proto::rr::rdata::svcb::{SvcParamValue, SVCB};
-use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
+use bulwark_wire::consts::{RCODE_SERVFAIL, TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB};
+use bulwark_wire::message::Message;
+use bulwark_wire::name;
+use bulwark_wire::query::{Query, QueryKey, Rejection, ReplyTransport};
+use bulwark_wire::response::Synthesized;
 
-use crate::block::{block_response, error_response, rewrite_response, Rewritten};
-use crate::cache::{CachedResponse, DnsCache, InsertedWire};
+use crate::block::{append_addresses, block_response, rewrite_response, BlockSettings, Rewritten};
+use crate::cache::{DnsCache, HitFreshness};
 use crate::clients::{ClientMatcher, ResolvedClient};
-use crate::querylog::{QueryAction, QueryLog, QueryLogEntry};
+use crate::querylog::{
+	rcode_label, rtype_label, summarize_answers, QueryAction, QueryLog, QueryLogEntry,
+};
 use crate::stats::Stats;
 
 // #region state
@@ -45,13 +44,7 @@ pub struct EngineState {
 	/// whether filtering applies at all.
 	pub filtering_enabled: bool,
 	/// how blocked queries are answered.
-	pub blocking_mode: BlockingMode,
-	/// a answer in [`BlockingMode::CustomIp`].
-	pub block_v4: Ipv4Addr,
-	/// AAAA answer in [`BlockingMode::CustomIp`].
-	pub block_v6: Ipv6Addr,
-	/// TTL of synthesized answers, in seconds.
-	pub blocked_ttl: u32,
+	pub blocking: BlockSettings,
 }
 
 /// the DNS engine.
@@ -64,174 +57,77 @@ pub struct Engine {
 
 // #endregion
 
-// #region helpers
+// #region answers
 
-fn now_ms() -> i64 {
-	SystemTime::now()
-		.duration_since(UNIX_EPOCH)
-		.map(|d| d.as_millis() as i64)
-		.unwrap_or(0)
+/// the outcome of a query.
+struct Answer {
+	/// response to the query's key, in the form that is cached.
+	response: Arc<[u8]>,
+	/// replaces the TTL of every record, if set.
+	ttl: Option<u32>,
+	action: QueryAction,
+	/// whether an `@@` exception matched.
+	allowlisted: bool,
+	/// answering upstream's round-trip time.
+	upstream_rtt_ms: Option<f64>,
 }
 
-/// builds query-log answer summaries.
-fn summarize_answers(src: &[hickory_proto::rr::Record]) -> Arc<[String]> {
-	src.iter()
-		.map(|rec| format!("{} {}", rec.record_type(), rec.data))
-		.collect()
-}
-
-/// stack buffer large enough for an IPv6 literal.
-struct IpBuf {
-	buf: [u8; 48],
-	len: usize,
-}
-
-impl IpBuf {
-	fn new() -> Self {
+impl Answer {
+	/// an answer that is made up rather than resolved.
+	fn synthesized(response: Vec<u8>, action: QueryAction) -> Self {
 		Self {
-			buf: [0; 48],
-			len: 0,
+			response: response.into(),
+			ttl: None,
+			action,
+			allowlisted: false,
+			upstream_rtt_ms: None,
 		}
 	}
 
-	fn render(&mut self, ip: impl fmt::Display) -> &str {
-		use fmt::Write as _;
-		self.len = 0;
-		let _ = write!(self, "{ip}");
-		std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+	fn blocked(key: &QueryKey, info: MatchInfo, settings: &BlockSettings) -> Self {
+		let action = QueryAction::Blocked {
+			rule: info.rule,
+			list_id: info.list_id,
+		};
+		Self::synthesized(block_response(key, settings), action)
 	}
 }
 
-impl fmt::Write for IpBuf {
-	fn write_str(&mut self, s: &str) -> fmt::Result {
-		let end = self.len + s.len();
-		let dst = self.buf.get_mut(self.len..end).ok_or(fmt::Error)?;
-		dst.copy_from_slice(s.as_bytes());
-		self.len = end;
-		Ok(())
-	}
-}
-
-fn filter_answers(
-	filter: &FilterEngine,
-	client: &ResolvedClient,
-	answers: &[Record],
-) -> Option<MatchInfo> {
-	let ci = ClientInfo {
+fn client_info(client: &ResolvedClient) -> ClientInfo<'_> {
+	ClientInfo {
 		ip: Some(client.ip),
 		name: client.name.as_deref(),
 		tags: &client.tags,
-	};
-	let block_of = |v: Verdict| match v {
-		Verdict::Block(info) => Some(info),
-		_ => None,
-	};
-	let mut ipbuf = IpBuf::new();
-	for rec in answers {
-		let hit = match &rec.data {
-			RData::CNAME(cname) => {
-				block_of(filter.check(cname.0.to_ascii().trim_end_matches('.'), "CNAME", &ci))
-			}
-			RData::A(ip) => block_of(filter.check(ipbuf.render(ip.0), "A", &ci)),
-			RData::AAAA(ip) => block_of(filter.check(ipbuf.render(ip.0), "AAAA", &ci)),
-			RData::HTTPS(https) => hint_block(&https.0, filter, &ci, &mut ipbuf),
-			RData::SVCB(svcb) => hint_block(svcb, filter, &ci, &mut ipbuf),
-			_ => continue,
-		};
-		if hit.is_some() {
-			return hit;
-		}
 	}
-	None
 }
 
-/// checks HTTPS/SVCB address hints against the filter.
-fn hint_block(
-	svcb: &SVCB,
+/// checks the aliases and addresses in a response against the filter.
+fn blocked_answer(
 	filter: &FilterEngine,
-	ci: &ClientInfo<'_>,
-	ipbuf: &mut IpBuf,
+	client: &ResolvedClient,
+	response: &[u8],
 ) -> Option<MatchInfo> {
-	let check = |ipbuf: &mut IpBuf, ip: &dyn fmt::Display| match filter.check(
-		ipbuf.render(ip),
-		"HTTPS",
-		ci,
-	) {
+	let ci = client_info(client);
+	Message::parse(response)?.answers().find_map(|record| {
+		if record.rtype == TYPE_CNAME {
+			let target = name::to_text(response, record.data_offset)?;
+			return blocking_rule(filter.check(&target, "CNAME", &ci));
+		}
+		let rtype = match record.rtype {
+			TYPE_SVCB => TYPE_HTTPS,
+			other => other,
+		};
+		record
+			.addresses()
+			.find_map(|ip| blocking_rule(filter.check(&ip.to_string(), &rtype_label(rtype), &ci)))
+	})
+}
+
+fn blocking_rule(verdict: Verdict) -> Option<MatchInfo> {
+	match verdict {
 		Verdict::Block(info) => Some(info),
 		_ => None,
-	};
-	for (_, value) in &svcb.svc_params {
-		let blocked = match value {
-			SvcParamValue::Ipv4Hint(h) => h.0.iter().find_map(|a| check(ipbuf, &a.0)),
-			SvcParamValue::Ipv6Hint(h) => h.0.iter().find_map(|a| check(ipbuf, &a.0)),
-			_ => None,
-		};
-		if blocked.is_some() {
-			return blocked;
-		}
 	}
-	None
-}
-
-/// extracts cached answers for response-side filtering.
-fn cached_answers(resp: &CachedResponse) -> Vec<Record> {
-	match resp {
-		CachedResponse::Wire { bytes, .. } => Message::from_vec(bytes)
-			.map(|m| m.answers)
-			.unwrap_or_default(),
-		CachedResponse::Message(m) => m.answers.clone(),
-	}
-}
-
-/// resolves a CNAME rewrite target's answers; empty if resolution fails.
-async fn resolve_cname(pool: &UpstreamPool, target: Name, rtype: RecordType) -> Vec<Record> {
-	let mut message = Message::new(rand::random(), MessageType::Query, OpCode::Query);
-	message.metadata.recursion_desired = true;
-	let mut query = Query::query(target, rtype);
-	query.set_query_class(DNSClass::IN);
-	message.queries.push(query);
-	pool.resolve(&message)
-		.await
-		.map(|resolved| resolved.message.answers)
-		.unwrap_or_default()
-}
-
-/// returns a borrowed label for common response codes.
-fn rcode_label(code: ResponseCode) -> Cow<'static, str> {
-	let s = match code {
-		ResponseCode::NoError => "NOERROR",
-		ResponseCode::FormErr => "FORMERR",
-		ResponseCode::ServFail => "SERVFAIL",
-		ResponseCode::NXDomain => "NXDOMAIN",
-		ResponseCode::NotImp => "NOTIMP",
-		ResponseCode::Refused => "REFUSED",
-		other => return Cow::Owned(format!("{other:?}").to_uppercase()),
-	};
-	Cow::Borrowed(s)
-}
-
-/// returns a borrowed label for common record types.
-fn rtype_label(rt: RecordType) -> Cow<'static, str> {
-	let s = match rt {
-		RecordType::A => "A",
-		RecordType::AAAA => "AAAA",
-		RecordType::CNAME => "CNAME",
-		RecordType::MX => "MX",
-		RecordType::NS => "NS",
-		RecordType::PTR => "PTR",
-		RecordType::SOA => "SOA",
-		RecordType::SRV => "SRV",
-		RecordType::TXT => "TXT",
-		RecordType::CAA => "CAA",
-		RecordType::HTTPS => "HTTPS",
-		RecordType::SVCB => "SVCB",
-		RecordType::DS => "DS",
-		RecordType::DNSKEY => "DNSKEY",
-		RecordType::NAPTR => "NAPTR",
-		RecordType::TLSA => "TLSA",
-		other => return Cow::Owned(other.to_string()),
-	};
-	Cow::Borrowed(s)
 }
 
 // #endregion
@@ -273,6 +169,7 @@ impl Engine {
 	pub fn stats(&self) -> &Arc<Stats> {
 		&self.stats
 	}
+
 	/// returns the current client matcher.
 	pub fn clients(&self) -> Arc<ClientMatcher> {
 		self.state.load().clients.clone()
@@ -288,462 +185,168 @@ impl Engine {
 		self.state.load().filter.clone()
 	}
 
-	/// processes a query and records its outcome.
-	pub async fn handle(&self, ingress: Ingress, client_ip: IpAddr) -> EngineResponse {
+	/// processes a client's message and records its outcome. returns the reply to send, if any.
+	pub async fn handle(
+		&self,
+		message: &[u8],
+		client_ip: IpAddr,
+		transport: ReplyTransport,
+	) -> Option<Vec<u8>> {
 		let start = Instant::now();
-		let state = self.state.load();
-		let client = state.clients.identify(client_ip);
-
-		let (fields, lazy) = match ingress.into_parts() {
-			Ok(parts) => parts,
-			Err(msg) => {
-				return EngineResponse::Message(error_response(&msg, ResponseCode::FormErr))
-			}
+		let query = match Query::parse(message) {
+			Ok(query) => query,
+			Err(Rejection::Ignore) => return None,
+			Err(Rejection::Reply(reply)) => return Some(reply),
 		};
-		let QueryFields {
-			id,
-			rtype,
-			class,
-			qname_display,
-			name_lower,
-			dnssec_ok,
-			checking_disabled,
-		} = fields;
-		let rtype_str = rtype_label(rtype);
-		let domain = name_lower.trim_end_matches('.');
+		let state = self.state.load_full();
+		let client = state.clients.identify(client_ip);
+		let key = query.key();
 
-		let mut log = LogBuilder::new(&client, qname_display, rtype_str.clone());
+		let answer = self.answer(&state, &client, &key).await;
 
-		if state.filtering_enabled && client.filtering_enabled {
-			let ci = ClientInfo {
-				ip: Some(client.ip),
-				name: client.name.as_deref(),
-				tags: &client.tags,
-			};
-			match state.filter.check(domain, rtype_str.as_ref(), &ci) {
-				Verdict::Block(info) => {
-					let Some(query) = lazy.into_message() else {
-						return self.finalize(formerr(id), QueryAction::Error, log, start);
-					};
-					let resp = block_response(
-						&query,
-						state.blocking_mode,
-						state.block_v4,
-						state.block_v6,
-						state.blocked_ttl,
-					);
-					let action = QueryAction::Blocked {
-						rule: info.rule,
-						list_id: info.list_id,
-					};
-					return self.finalize(resp, action, log, start);
-				}
+		let reply = query.reply(&answer.response, answer.ttl, transport);
+		self.record(&query, &key, client_ip, answer, start.elapsed());
+		reply
+	}
+
+	async fn answer(&self, state: &EngineState, client: &ResolvedClient, key: &QueryKey) -> Answer {
+		let filter = (state.filtering_enabled && client.filtering_enabled).then_some(&state.filter);
+
+		let mut allowlisted = false;
+		if let Some(filter) = filter {
+			let rtype = rtype_label(key.rtype());
+			match filter.check(&key.name(), &rtype, &client_info(client)) {
+				Verdict::Block(info) => return Answer::blocked(key, info, &state.blocking),
 				Verdict::Rewrite { info, data } => {
-					let Some(query) = lazy.into_message() else {
-						return self.finalize(formerr(id), QueryAction::Error, log, start);
-					};
+					let response = self.rewrite(state, key, &data).await;
 					let action = QueryAction::Rewritten {
 						rule: info.rule,
 						list_id: info.list_id,
 					};
-					let resp = match rewrite_response(&query, &data, state.blocked_ttl) {
-						Rewritten::Done(m) => m,
-						Rewritten::ResolveCname {
-							mut message,
-							target,
-						} => {
-							let answers = resolve_cname(&state.pool, target, rtype).await;
-							message.answers.extend(answers);
-							message
-						}
-					};
-					return self.finalize(resp, action, log, start);
+					return Answer::synthesized(response, action);
 				}
-				Verdict::Allow { rule } => {
-					log.allowlisted = rule.is_some();
-				}
+				Verdict::Allow { rule } => allowlisted = rule.is_some(),
 			}
 		}
 
-		let key = QueryKey {
-			name: name_lower,
-			rtype,
-			class,
-			dnssec_ok,
-			checking_disabled,
-		};
-		if let Some(hit) = self.cache.get(&key, id) {
-			let block_info = if state.filtering_enabled && client.filtering_enabled {
-				filter_answers(&state.filter, &client, &cached_answers(&hit.response))
-			} else {
-				None
-			};
+		let answer = self.resolve(state, key).await;
+		// responses are cached unfiltered, since rules and clients differ between hits.
+		match filter.and_then(|f| blocked_answer(f, client, &answer.response)) {
+			Some(info) => Answer {
+				allowlisted,
+				upstream_rtt_ms: answer.upstream_rtt_ms,
+				..Answer::blocked(key, info, &state.blocking)
+			},
+			None => Answer {
+				allowlisted,
+				..answer
+			},
+		}
+	}
 
-			if let Some(info) = block_info {
-				// synthesize blocks from current settings, not cached settings.
-				let Some(query) = lazy.into_message() else {
-					return self.finalize(formerr(id), QueryAction::Error, log, start);
+	async fn rewrite(&self, state: &EngineState, key: &QueryKey, data: &RewriteData) -> Vec<u8> {
+		match rewrite_response(key, data, state.blocking.ttl) {
+			Rewritten::Done(response) => response,
+			Rewritten::ResolveCname { response, target } => {
+				let response = match state.pool.resolve(&target).await {
+					Ok(resolved) => append_addresses(response, &resolved.response),
+					Err(_) => response,
 				};
-				let resp = block_response(
-					&query,
-					state.blocking_mode,
-					state.block_v4,
-					state.block_v6,
-					state.blocked_ttl,
-				);
-				if hit.freshness.requires_refresh() {
-					self.spawn_refresh(&state, Lazy::Msg(query), key.clone());
-				}
-				let action = QueryAction::Blocked {
-					rule: info.rule,
-					list_id: info.list_id,
-				};
-				return self.finalize(resp, action, log, start);
+				response.finish()
 			}
+		}
+	}
 
-			if hit.freshness.requires_refresh() {
-				self.spawn_refresh(&state, lazy, key.clone());
+	/// answers from the cache or an upstream, without filtering.
+	async fn resolve(&self, state: &EngineState, key: &QueryKey) -> Answer {
+		if let Some(hit) = self.cache.get(key) {
+			if hit.freshness == HitFreshness::Stale {
+				self.spawn_refresh(state.pool.clone(), key.clone());
 			}
-			return match hit.response {
-				CachedResponse::Wire {
-					bytes,
-					rcode,
-					answers,
-				} => self.finalize_wire(bytes, rcode, answers, QueryAction::Cached, log, start),
-				CachedResponse::Message(resp) => {
-					self.finalize(resp, QueryAction::Cached, log, start)
-				}
+			return Answer {
+				response: hit.response,
+				ttl: Some(hit.ttl),
+				action: QueryAction::Cached,
+				allowlisted: false,
+				upstream_rtt_ms: None,
 			};
 		}
-
-		let Some(query) = lazy.into_message() else {
-			return self.finalize(formerr(id), QueryAction::Error, log, start);
-		};
-		match state.pool.resolve(&query).await {
+		match state.pool.resolve(key).await {
 			Ok(resolved) => {
-				log.upstream_rtt_ms = Some(resolved.rtt_ms);
-
-				// cache raw answers; synthetic blocks depend on current client settings.
-				let client_filtered = state.filtering_enabled && client.filtering_enabled;
-				let this_block = if client_filtered {
-					filter_answers(&state.filter, &client, &resolved.message.answers)
-				} else {
-					None
-				};
-
-				if let Some(info) = this_block {
-					self.cache.insert(key, &resolved.message);
-					let resp = block_response(
-						&query,
-						state.blocking_mode,
-						state.block_v4,
-						state.block_v6,
-						state.blocked_ttl,
-					);
-					let action = QueryAction::Blocked {
-						rule: info.rule,
-						list_id: info.list_id,
-					};
-					return self.finalize(resp, action, log, start);
-				}
-
-				let served = self.cache.insert(key, &resolved.message);
-				let action = QueryAction::Forwarded {
-					upstream: resolved.upstream,
-				};
-				match served {
-					Some(InsertedWire {
-						bytes,
-						rcode,
-						answers,
-					}) => self.finalize_wire(bytes, rcode, answers, action, log, start),
-					None => self.finalize(resolved.message, action, log, start),
+				self.cache.insert(key.clone(), resolved.response.clone());
+				Answer {
+					response: resolved.response,
+					ttl: None,
+					action: QueryAction::Forwarded {
+						upstream: resolved.upstream.to_string(),
+					},
+					allowlisted: false,
+					upstream_rtt_ms: Some(resolved.rtt_ms),
 				}
 			}
 			Err(e) => {
-				tracing::debug!(name = %key.name, error = %e, "upstream resolution failed");
-				let resp = error_response(&query, ResponseCode::ServFail);
-				self.finalize(resp, QueryAction::Error, log, start)
+				tracing::debug!(name = %key.name(), error = %e, "upstream resolution failed");
+				let response = Synthesized::new(key, RCODE_SERVFAIL).finish();
+				Answer::synthesized(response, QueryAction::Error)
 			}
 		}
 	}
 
 	/// refreshes a stale entry in the background.
-	fn spawn_refresh(&self, state: &EngineState, lazy: Lazy, key: QueryKey) {
+	fn spawn_refresh(&self, pool: Arc<UpstreamPool>, key: QueryKey) {
 		let cache = self.cache.clone();
-		let pool = state.pool.clone();
 		cache.note_refresh_started();
 		tokio::spawn(async move {
-			let Some(query) = lazy.into_message() else {
-				cache.note_refresh_failed();
-				return;
-			};
-			match pool.resolve(&query).await {
-				Ok(resolved) => {
-					cache.insert(key, &resolved.message);
-				}
+			match pool.resolve(&key).await {
+				Ok(resolved) => cache.insert(key, resolved.response),
 				Err(_) => cache.note_refresh_failed(),
 			}
 		});
 	}
 
-	/// records a completed query without forcing a wire response decode.
+	/// records a completed query in the statistics and the query log.
 	fn record(
 		&self,
-		log: LogBuilder,
-		action: QueryAction,
-		rcode: Cow<'static, str>,
-		make_answers: impl FnOnce() -> Arc<[String]>,
-		start: Instant,
+		query: &Query<'_>,
+		key: &QueryKey,
+		client_ip: IpAddr,
+		answer: Answer,
+		elapsed: Duration,
 	) {
 		let stats_on = self.stats.is_enabled();
 		let log_on = self.log.is_enabled();
 		if !stats_on && !log_on {
 			return;
 		}
-
-		let upstream_rtt_ms = log.upstream_rtt_ms;
-
-		let mut entry = QueryLogEntry::empty();
-		entry.time_ms = now_ms();
-		{
-			use std::fmt::Write as _;
-			let _ = write!(entry.client_ip, "{}", log.client_ip);
-		}
-		entry.question = log.question;
-		entry.qtype = log.qtype;
-		entry.action = action;
-		entry.allowlisted = log.allowlisted;
-		entry.rcode = rcode;
-		if log_on {
-			entry.answers = make_answers();
-		}
-		entry.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-
+		let rcode = Message::parse(&answer.response).map_or(RCODE_SERVFAIL, |m| m.rcode());
+		let mut entry = QueryLogEntry {
+			id: 0,
+			time_ms: now_ms(),
+			client_ip: client_ip.to_string(),
+			question: format!("{}.", query.name()),
+			qtype: rtype_label(key.rtype()),
+			action: answer.action,
+			allowlisted: answer.allowlisted,
+			rcode: rcode_label(rcode),
+			answers: Vec::new(),
+			elapsed_ms: elapsed.as_secs_f64() * 1000.0,
+		};
 		if stats_on {
-			self.stats.record(&entry, upstream_rtt_ms);
+			self.stats.record(&entry, answer.upstream_rtt_ms);
 		}
 		if log_on {
+			entry.answers = summarize_answers(&answer.response);
 			self.log.push(entry);
 		}
 	}
-
-	/// records and returns a structured response.
-	fn finalize(
-		&self,
-		resp: Message,
-		action: QueryAction,
-		log: LogBuilder,
-		start: Instant,
-	) -> EngineResponse {
-		let rcode = rcode_label(resp.metadata.response_code);
-		self.record(
-			log,
-			action,
-			rcode,
-			|| summarize_answers(&resp.answers),
-			start,
-		);
-		EngineResponse::Message(resp)
-	}
-
-	/// records and returns an encoded cache hit.
-	fn finalize_wire(
-		&self,
-		bytes: Vec<u8>,
-		rcode: ResponseCode,
-		answers: Arc<[String]>,
-		action: QueryAction,
-		log: LogBuilder,
-		start: Instant,
-	) -> EngineResponse {
-		self.record(log, action, rcode_label(rcode), || answers, start);
-		EngineResponse::Wire(bytes)
-	}
 }
 
-// #endregion
-
-// #region ingress
-
-/// parsed query ingress, retaining wire bytes for lazy full parsing.
-#[derive(Clone)]
-pub enum Ingress {
-	/// minimal parse plus original bytes.
-	Fast {
-		/// original query bytes.
-		bytes: Vec<u8>,
-		/// fields read by the minimal parse.
-		parsed: wire::ParsedQuery,
-	},
-	/// fully parsed fallback.
-	Full(Message),
-}
-
-impl Ingress {
-	/// parses borrowed query bytes.
-	pub fn parse(bytes: &[u8]) -> Option<Self> {
-		match wire::parse_query(bytes) {
-			Some(parsed) => Some(Ingress::Fast {
-				bytes: bytes.to_vec(),
-				parsed,
-			}),
-			None => Message::from_vec(bytes).ok().map(Ingress::Full),
-		}
-	}
-
-	/// parses and retains owned query bytes.
-	pub fn parse_owned(bytes: Vec<u8>) -> Option<Self> {
-		match wire::parse_query(&bytes) {
-			Some(parsed) => Some(Ingress::Fast { bytes, parsed }),
-			None => Message::from_vec(&bytes).ok().map(Ingress::Full),
-		}
-	}
-
-	/// returns the advertised UDP payload clamped to 512..=4096.
-	pub fn udp_max_payload(&self) -> usize {
-		let advertised = match self {
-			Ingress::Fast { parsed, .. } => parsed.edns_payload.unwrap_or(512),
-			Ingress::Full(m) => m.edns.as_ref().map(|e| e.max_payload()).unwrap_or(512),
-		};
-		(advertised as usize).clamp(512, 4096)
-	}
-
-	/// splits hot-path fields from the lazy message source.
-	fn into_parts(self) -> Result<(QueryFields, Lazy), Box<Message>> {
-		match self {
-			Ingress::Fast { bytes, parsed } => {
-				Ok((QueryFields::from_parsed(parsed), Lazy::Bytes(bytes)))
-			}
-			Ingress::Full(msg) => match QueryFields::from_message(&msg) {
-				Some(fields) => Ok((fields, Lazy::Msg(msg))),
-				None => Err(Box::new(msg)),
-			},
-		}
-	}
-}
-
-/// lazy structured message.
-enum Lazy {
-	Bytes(Vec<u8>),
-	Msg(Message),
-}
-
-impl Lazy {
-	/// materializes the full message.
-	fn into_message(self) -> Option<Message> {
-		match self {
-			Lazy::Msg(m) => Some(m),
-			Lazy::Bytes(b) => Message::from_vec(&b).ok(),
-		}
-	}
-}
-
-/// builds a header-only FORMERR response.
-fn formerr(id: u16) -> Message {
-	let mut m = Message::new(id, MessageType::Response, OpCode::Query);
-	m.metadata.response_code = ResponseCode::FormErr;
-	m
-}
-
-/// query fields used before full parsing.
-struct QueryFields {
-	id: u16,
-	rtype: RecordType,
-	class: DNSClass,
-	/// original on-the-wire case, for the query log.
-	qname_display: String,
-	/// lowercased, dot-terminated — the cache/filter key.
-	name_lower: String,
-	dnssec_ok: bool,
-	checking_disabled: bool,
-}
-
-impl QueryFields {
-	fn from_parsed(p: wire::ParsedQuery) -> Self {
-		let name_lower = p.qname.to_ascii_lowercase();
-		QueryFields {
-			id: p.id,
-			rtype: RecordType::from(p.qtype),
-			class: DNSClass::from(p.qclass),
-			qname_display: p.qname,
-			name_lower,
-			dnssec_ok: p.dnssec_ok,
-			checking_disabled: p.checking_disabled,
-		}
-	}
-
-	fn from_message(m: &Message) -> Option<Self> {
-		let q = m.queries.first()?;
-		let qname_display = q.name().to_ascii();
-		let name_lower = qname_display.to_ascii_lowercase();
-		Some(QueryFields {
-			id: m.metadata.id,
-			rtype: q.query_type(),
-			class: q.query_class(),
-			qname_display,
-			name_lower,
-			dnssec_ok: dnssec_ok(m),
-			checking_disabled: m.metadata.checking_disabled,
-		})
-	}
-}
-
-// #endregion
-
-// #region response
-
-/// structured or pre-encoded engine response.
-pub enum EngineResponse {
-	/// structured response.
-	Message(Message),
-	/// encoded response.
-	Wire(Vec<u8>),
-}
-
-impl EngineResponse {
-	/// decodes a structured message.
-	pub fn into_message(self) -> Message {
-		match self {
-			EngineResponse::Message(m) => m,
-			EngineResponse::Wire(b) => Message::from_vec(&b)
-				.unwrap_or_else(|_| Message::new(0, MessageType::Response, OpCode::Query)),
-		}
-	}
-
-	/// encodes wire bytes without a length limit.
-	pub fn into_wire(self) -> Option<Vec<u8>> {
-		match self {
-			EngineResponse::Message(m) => m.to_vec().ok(),
-			EngineResponse::Wire(b) => Some(b),
-		}
-	}
-}
-
-// #endregion
-
-// #region log builder
-
-/// query-log fields accumulated during processing.
-struct LogBuilder {
-	client_ip: IpAddr,
-	question: String,
-	qtype: Cow<'static, str>,
-	allowlisted: bool,
-	/// answering upstream's round-trip time.
-	upstream_rtt_ms: Option<f64>,
-}
-
-impl LogBuilder {
-	fn new(client: &ResolvedClient, question: String, qtype: Cow<'static, str>) -> Self {
-		Self {
-			client_ip: client.ip,
-			question,
-			qtype,
-			allowlisted: false,
-			upstream_rtt_ms: None,
-		}
-	}
+fn now_ms() -> i64 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.ok()
+		.and_then(|d| i64::try_from(d.as_millis()).ok())
+		.unwrap_or(0)
 }
 
 // #endregion

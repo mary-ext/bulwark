@@ -1,27 +1,26 @@
 //! DNS-over-HTTPS with Alt-Svc HTTP/3 discovery.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use bulwark_wire::response::answers;
 use futures::future::BoxFuture;
 use futures::FutureExt;
-use hickory_proto::op::Message;
 use parking_lot::Mutex;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use crate::bootstrap::SharedBootstrap;
 use crate::error::{Result, UpstreamError};
 use crate::spec::UpstreamSpec;
-use crate::transport::{decode, encode, matches_query, Transport, UPSTREAM_IDLE_TIMEOUT};
+use crate::transport::{Transport, IDLE_TIMEOUT};
 
 const DNS_MESSAGE: &str = "application/dns-message";
 
 /// maximum buffered DoH response size.
 const MAX_DOH_BODY: usize = 64 * 1024;
-
-/// lifetime of bootstrap-pinned addresses.
-const DOH_PIN_TTL: Duration = Duration::from_secs(300);
 
 /// default Alt-Svc lifetime when the advertisement omits `ma=` (RFC 7838 §3.1).
 const DEFAULT_ALT_SVC_MA: Duration = Duration::from_secs(86_400);
@@ -58,25 +57,50 @@ enum H3Mode {
 	},
 }
 
+/// resolves upstream hostnames through bootstrap servers whenever a client connects.
+struct BootstrapResolver(SharedBootstrap);
+
+impl Resolve for BootstrapResolver {
+	fn resolve(&self, name: Name) -> Resolving {
+		let bootstrap = self.0.clone();
+		async move {
+			let ips = bootstrap.resolve(name.as_str()).await?;
+			// the port comes from the URL.
+			let addrs = ips.into_iter().map(|ip| SocketAddr::new(ip, 0));
+			Ok(Box::new(addrs) as Addrs)
+		}
+		.boxed()
+	}
+}
+
 /// DNS-over-HTTPS transport, upgrading to HTTP/3 when the server advertises it.
 pub struct DohTransport {
-	spec: UpstreamSpec,
-	bootstrap: SharedBootstrap,
 	url: String,
-	/// bootstrap-pinned upstream addresses.
-	ips: Mutex<Option<(Instant, Vec<IpAddr>)>>,
 	/// HTTP/1.1 and HTTP/2 client.
-	client_h12: Mutex<Option<(Instant, reqwest::Client)>>,
-	/// lazy HTTP/3-only client.
-	client_h3: Mutex<Option<(Instant, reqwest::Client)>>,
+	client_h12: Mutex<Option<reqwest::Client>>,
+	/// HTTP/3-only client.
+	client_h3: Mutex<Option<reqwest::Client>>,
 	h3: H3Mode,
-	desc: String,
+	resolver: Arc<BootstrapResolver>,
+}
+
+/// returns the client in `slot`, building it if there is none.
+fn get_or_build(
+	slot: &Mutex<Option<reqwest::Client>>,
+	builder: impl FnOnce() -> reqwest::ClientBuilder,
+) -> Result<reqwest::Client> {
+	let mut slot = slot.lock();
+	if let Some(client) = slot.as_ref() {
+		return Ok(client.clone());
+	}
+	let client = builder().build().map_err(http)?;
+	*slot = Some(client.clone());
+	Ok(client)
 }
 
 impl DohTransport {
 	/// creates a transport that connects on first use.
-	pub fn new(spec: UpstreamSpec, bootstrap: SharedBootstrap) -> Self {
-		let url = format!("https://{}:{}{}", spec.server_name(), spec.port, spec.path);
+	pub fn new(spec: &UpstreamSpec, bootstrap: SharedBootstrap) -> Self {
 		let h3 = if spec.force_http3 {
 			H3Mode::Forced
 		} else {
@@ -86,43 +110,21 @@ impl DohTransport {
 			}
 		};
 		Self {
-			desc: url.clone(),
-			url,
-			spec,
-			bootstrap,
-			ips: Mutex::new(None),
+			url: format!("https://{}{}", spec.authority(), spec.path),
 			client_h12: Mutex::new(None),
 			client_h3: Mutex::new(None),
 			h3,
+			resolver: Arc::new(BootstrapResolver(bootstrap)),
 		}
-	}
-
-	/// returns cached bootstrap addresses or refreshes them.
-	async fn ips(&self) -> Result<Vec<IpAddr>> {
-		if let Some((at, ips)) = self.ips.lock().as_ref() {
-			if at.elapsed() < DOH_PIN_TTL {
-				return Ok(ips.clone());
-			}
-		}
-		let host = self.spec.host.to_string();
-		let ips = self.bootstrap.resolve(&host).await?;
-		*self.ips.lock() = Some((Instant::now(), ips.clone()));
-		Ok(ips)
 	}
 
 	/// client settings shared by every HTTP version.
-	fn client_builder(&self, ips: &[IpAddr]) -> reqwest::ClientBuilder {
-		let host = self.spec.host.to_string();
-		// preserve all bootstrap addresses for cross-family fallback.
-		let addrs: Vec<SocketAddr> = ips
-			.iter()
-			.map(|ip| SocketAddr::new(*ip, self.spec.port))
-			.collect();
+	fn client_builder(&self) -> reqwest::ClientBuilder {
 		let builder = reqwest::Client::builder()
 			.https_only(true)
-			.pool_idle_timeout(UPSTREAM_IDLE_TIMEOUT)
+			.pool_idle_timeout(IDLE_TIMEOUT)
 			.user_agent("bulwark")
-			.resolve_to_addrs(&host, &addrs);
+			.dns_resolver(self.resolver.clone());
 		#[cfg(feature = "test-trust-roots")]
 		let mut builder = builder;
 		#[cfg(feature = "test-trust-roots")]
@@ -134,39 +136,21 @@ impl DohTransport {
 		builder
 	}
 
-	async fn h12(&self) -> Result<reqwest::Client> {
-		if let Some((at, c)) = self.client_h12.lock().as_ref() {
-			if at.elapsed() < DOH_PIN_TTL {
-				return Ok(c.clone());
-			}
-		}
-		let ips = self.ips().await?;
-		let client = self
-			.client_builder(&ips)
-			.http2_keep_alive_interval(Duration::from_secs(30))
-			.build()
-			.map_err(http)?;
-		*self.client_h12.lock() = Some((Instant::now(), client.clone()));
-		Ok(client)
+	fn h12(&self) -> Result<reqwest::Client> {
+		get_or_build(&self.client_h12, || {
+			self.client_builder()
+				.http2_keep_alive_interval(Duration::from_secs(30))
+		})
 	}
 
-	async fn h3(&self) -> Result<reqwest::Client> {
-		if let Some((at, c)) = self.client_h3.lock().as_ref() {
-			if at.elapsed() < DOH_PIN_TTL {
-				return Ok(c.clone());
-			}
-		}
-		let ips = self.ips().await?;
-		let client = self
-			.client_builder(&ips)
-			.http3_prior_knowledge()
-			// a grease frame can trail the request, and servers that have already answered by then
-			// abort the stream, which reqwest reports as a failed request.
-			.http3_send_grease(false)
-			.build()
-			.map_err(http)?;
-		*self.client_h3.lock() = Some((Instant::now(), client.clone()));
-		Ok(client)
+	fn h3(&self) -> Result<reqwest::Client> {
+		get_or_build(&self.client_h3, || {
+			self.client_builder()
+				.http3_prior_knowledge()
+				// a grease frame can trail the request, and servers that have already answered by
+				// then abort the stream, which reqwest reports as a failed request.
+				.http3_send_grease(false)
+		})
 	}
 
 	/// whether a negotiated HTTP/3 alternative is advertised and not known to be broken.
@@ -206,52 +190,46 @@ impl DohTransport {
 		}
 	}
 
-	async fn query_inner(&self, query: &Message) -> Result<Message> {
-		let mut body = encode(query)?;
-		body[..2].copy_from_slice(&[0, 0]);
+	async fn exchange(&self, query: &[u8]) -> Result<Vec<u8>> {
+		// a constant transaction id lets HTTP caches recognize repeated queries (RFC 8484 §4.1).
+		let mut query = query.to_vec();
+		query[..2].fill(0);
 
 		if matches!(self.h3, H3Mode::Forced) {
-			let client = self.h3().await?;
-			return self.exchange_h3(&client, &body, query).await;
+			return self.exchange_h3(&query).await;
 		}
 
 		let mut h3_failed = false;
 		if self.h3_usable() {
-			let client = self.h3().await?;
-			let attempt = self.exchange_h3(&client, &body, query);
+			let attempt = self.exchange_h3(&query);
 			let result = tokio::time::timeout(H3_ATTEMPT_TIMEOUT, attempt)
 				.await
 				.unwrap_or(Err(UpstreamError::Timeout));
 			match result {
-				Ok(msg) => return Ok(msg),
+				Ok(response) => return Ok(response),
 				Err(e) => {
 					h3_failed = true;
-					tracing::debug!(upstream = %self.desc, error = %e, "DoH HTTP/3 failed, falling back to h1/h2");
+					tracing::debug!(upstream = %self.url, error = %e, "DoH HTTP/3 failed, falling back to h1/h2");
 				}
 			}
 		}
 
-		let client = self.h12().await?;
-		let msg = self.exchange_h12(&client, &body, query).await?;
+		let response = self.exchange_h12(&query).await?;
 		// if h1/h2 had failed too, the network would be the likelier culprit.
 		if h3_failed {
 			self.mark_h3_broken();
 		}
-		Ok(msg)
+		Ok(response)
 	}
 
 	/// exchanges one query over HTTP/3.
 	///
 	/// uses GET because some servers (Quad9 among them) never answer a POST whose end of stream
 	/// arrives in a later packet than its body, and the client can't control how those are split.
-	async fn exchange_h3(
-		&self,
-		client: &reqwest::Client,
-		body: &[u8],
-		query: &Message,
-	) -> Result<Message> {
-		let request = client
-			.get(get_url(&self.url, body))
+	async fn exchange_h3(&self, query: &[u8]) -> Result<Vec<u8>> {
+		let request = self
+			.h3()?
+			.get(get_url(&self.url, query))
 			.version(reqwest::Version::HTTP_3)
 			.header(reqwest::header::ACCEPT, DNS_MESSAGE);
 		let resp = send(request).await?;
@@ -259,17 +237,13 @@ impl DohTransport {
 	}
 
 	/// exchanges one query over HTTP/1.1 or HTTP/2, learning any advertised HTTP/3 alternative.
-	async fn exchange_h12(
-		&self,
-		client: &reqwest::Client,
-		body: &[u8],
-		query: &Message,
-	) -> Result<Message> {
-		let request = client
+	async fn exchange_h12(&self, query: &[u8]) -> Result<Vec<u8>> {
+		let request = self
+			.h12()?
 			.post(&self.url)
 			.header(reqwest::header::CONTENT_TYPE, DNS_MESSAGE)
 			.header(reqwest::header::ACCEPT, DNS_MESSAGE)
-			.body(body.to_vec());
+			.body(query.to_vec());
 		let resp = send(request).await?;
 		if let Some(value) = resp
 			.headers()
@@ -283,9 +257,9 @@ impl DohTransport {
 }
 
 /// builds the GET form of a DoH request (RFC 8484 §4.1).
-fn get_url(url: &str, body: &[u8]) -> String {
+fn get_url(url: &str, query: &[u8]) -> String {
 	let separator = if url.contains('?') { '&' } else { '?' };
-	format!("{url}{separator}dns={}", URL_SAFE_NO_PAD.encode(body))
+	format!("{url}{separator}dns={}", URL_SAFE_NO_PAD.encode(query))
 }
 
 fn http(e: reqwest::Error) -> UpstreamError {
@@ -301,8 +275,8 @@ async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
 	Ok(resp)
 }
 
-/// reads a size-capped DoH body and restores the query's transaction id.
-async fn read_response(mut resp: reqwest::Response, query: &Message) -> Result<Message> {
+/// reads a size-capped DoH body and checks that it answers the query.
+async fn read_response(mut resp: reqwest::Response, query: &[u8]) -> Result<Vec<u8>> {
 	// enforce the cap for declared and chunked bodies.
 	if resp
 		.content_length()
@@ -317,14 +291,12 @@ async fn read_response(mut resp: reqwest::Response, query: &Message) -> Result<M
 		}
 		body.extend_from_slice(&chunk);
 	}
-	let mut msg = decode(&body)?;
-	msg.metadata.id = query.metadata.id;
-	if !matches_query(query, &msg) {
+	if !answers(query, &body) {
 		return Err(UpstreamError::Http(
 			"DoH response does not match query".into(),
 		));
 	}
-	Ok(msg)
+	Ok(body)
 }
 
 /// parses an HTTP/3 alternative from an Alt-Svc header.
@@ -350,12 +322,13 @@ fn parse_alt_svc_h3(value: &str) -> AltSvcH3 {
 }
 
 impl Transport for DohTransport {
-	fn query<'a>(&'a self, query: &'a Message) -> BoxFuture<'a, Result<Message>> {
-		self.query_inner(query).boxed()
+	fn query<'a>(&'a self, query: &'a [u8]) -> BoxFuture<'a, Result<Vec<u8>>> {
+		self.exchange(query).boxed()
 	}
 
-	fn describe(&self) -> &str {
-		&self.desc
+	fn reset(&self) {
+		*self.client_h12.lock() = None;
+		*self.client_h3.lock() = None;
 	}
 }
 

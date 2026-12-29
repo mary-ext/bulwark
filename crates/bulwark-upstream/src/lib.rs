@@ -4,14 +4,17 @@
 
 pub mod bootstrap;
 pub mod doh;
-pub mod doq;
-pub mod dot;
 pub mod error;
-pub mod plain;
 pub mod pool;
 pub mod spec;
 pub mod tlsconf;
 pub mod transport;
+
+mod connection;
+mod doq;
+mod selection;
+mod stream;
+mod udp;
 
 #[cfg(test)]
 mod tests;

@@ -578,3 +578,12 @@ fn closest_domain_wins_among_equal_priorities() {
 		Verdict::Rewrite { .. }
 	));
 }
+
+#[test]
+fn internationalized_rewrite_target() {
+	let e = compile_one("||a.test^$dnsrewrite=Bücher.example");
+	assert!(matches!(
+		e.check("a.test", "A", &ci()),
+		Verdict::Rewrite { data: RewriteData::Cname(t), .. } if t == "xn--bcher-kva.example"
+	));
+}

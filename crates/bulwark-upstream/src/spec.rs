@@ -1,7 +1,7 @@
 //! upstream specification parsing.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
@@ -63,16 +63,6 @@ pub enum Host {
 	Ip(IpAddr),
 	/// a hostname to resolve through bootstrap.
 	Name(String),
-}
-
-impl Host {
-	/// returns the address if the host is a literal.
-	pub fn as_ip(&self) -> Option<IpAddr> {
-		match self {
-			Host::Ip(ip) => Some(*ip),
-			Host::Name(_) => None,
-		}
-	}
 }
 
 impl fmt::Display for Host {
@@ -153,17 +143,21 @@ impl UpstreamSpec {
 		self.host.to_string()
 	}
 
+	/// `host:port`, as it appears in URLs.
+	pub fn authority(&self) -> String {
+		match &self.host {
+			Host::Ip(ip) => SocketAddr::new(*ip, self.port).to_string(),
+			Host::Name(name) => format!("{}:{}", name.to_lowercase(), self.port),
+		}
+	}
+
 	/// returns a canonical endpoint identity for reload matching.
 	pub fn identity(&self) -> String {
-		let host = match &self.host {
-			Host::Ip(ip @ IpAddr::V6(_)) => format!("[{ip}]"),
-			h => h.to_string().to_lowercase(),
-		};
 		let h3 = if self.force_http3 { "+h3" } else { "" };
 		format!(
-			"{}://{host}:{}{}{h3}",
+			"{}://{}{}{h3}",
 			self.kind.as_str(),
-			self.port,
+			self.authority(),
 			self.path
 		)
 	}

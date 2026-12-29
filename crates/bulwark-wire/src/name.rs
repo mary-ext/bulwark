@@ -16,6 +16,18 @@ pub(crate) fn skip(buf: &[u8], mut pos: usize) -> Option<usize> {
 	}
 }
 
+/// returns the offset after a valid name that must not be compressed.
+pub(crate) fn skip_uncompressed(buf: &[u8], start: usize) -> Option<usize> {
+	let mut pos = start;
+	loop {
+		match *buf.get(pos)? {
+			0 => return Some(pos + 1).filter(|end| end - start <= MAX_NAME_LEN),
+			len @ 1..=63 => pos += 1 + usize::from(len),
+			_ => return None,
+		}
+	}
+}
+
 /// iterates over a name's labels, following compression pointers. yields `None` and stops if the name
 /// is malformed.
 fn labels(buf: &[u8], start: usize) -> impl Iterator<Item = Option<&[u8]>> {
@@ -88,9 +100,12 @@ pub fn expand(buf: &[u8], pos: usize) -> Option<Vec<u8>> {
 	Some(name)
 }
 
-/// encodes an unescaped name, with or without a trailing dot. returns `None` if it is not valid.
+/// encodes an unescaped ASCII name, with or without a trailing dot. returns `None` if it is not valid.
 pub fn encode(text: &str) -> Option<Vec<u8>> {
 	let text = text.strip_suffix('.').unwrap_or(text);
+	if !text.is_ascii() {
+		return None;
+	}
 	let mut name = Vec::with_capacity(text.len() + 2);
 	for label in text.split('.').filter(|_| !text.is_empty()) {
 		let len = u8::try_from(label.len()).ok()?;
@@ -120,6 +135,7 @@ mod tests {
 	#[test]
 	fn rejects_invalid_text() {
 		assert!(encode("a..b").is_none());
+		assert!(encode("bücher.example").is_none());
 		assert!(encode(&"a".repeat(64)).is_none());
 		assert!(encode(&"abc.".repeat(64)).is_none());
 	}

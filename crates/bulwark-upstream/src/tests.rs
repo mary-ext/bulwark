@@ -2,669 +2,510 @@
 //! access is required.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use bulwark_wire::consts::{RCODE_NOERROR, RCODE_REFUSED, RCODE_SERVFAIL, TYPE_A, TYPE_AAAA};
+use bulwark_wire::message::Message;
+use bulwark_wire::query::QueryKey;
+use hickory_proto::op::{Message as Reference, MessageType, ResponseCode};
 use hickory_proto::rr::rdata::A;
-use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
-use tokio::net::UdpSocket;
+use hickory_proto::rr::{RData, Record};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
-use crate::pool::{PoolEntry, PoolSettings, Upstream, UpstreamPool, UpstreamStat};
-use crate::spec::UpstreamSpec;
-use crate::transport::{decode, encode};
+use crate::pool::{PoolEntry, PoolSettings, UpstreamPool, UpstreamStat, PATIENCE};
+
 struct Mock {
 	addr: SocketAddr,
 	received: Arc<AtomicU64>,
 }
+
+impl Mock {
+	fn received(&self) -> u64 {
+		self.received.load(Ordering::SeqCst)
+	}
+
+	fn spec(&self) -> String {
+		format!("udp://{}", self.addr)
+	}
+}
+
 #[derive(Clone, Copy)]
 enum Behaviour {
-	Answer(Ipv4Addr, u64),
+	/// answers after a delay in milliseconds.
+	Answer(u64),
 	Code(ResponseCode),
-	Drop,
-	SlowFirst(Ipv4Addr, u64),
-	ColdShotOnly(Ipv4Addr),
+	Silent,
+	/// answers only the queries after the first ones.
+	SilentUntil(u64),
+	/// ignores names starting with "stuck".
+	SilentIfStuck,
+	Truncate,
+	RejectEdns,
+}
+
+fn respond(query: &[u8]) -> Reference {
+	let mut resp = Reference::from_vec(query).unwrap();
+	resp.metadata.message_type = MessageType::Response;
+	resp.metadata.recursion_available = true;
+	resp
+}
+
+fn answer(query: &[u8]) -> Vec<u8> {
+	let mut resp = respond(query);
+	let name = resp.queries[0].name().clone();
+	let address = RData::A(A(Ipv4Addr::new(1, 2, 3, 4)));
+	resp.answers.push(Record::from_rdata(name, 60, address));
+	resp.to_vec().unwrap()
+}
+
+/// answers one query from a TCP client.
+async fn answer_tcp(stream: &mut TcpStream) {
+	let len = stream.read_u16().await.unwrap();
+	let mut query = vec![0; len.into()];
+	stream.read_exact(&mut query).await.unwrap();
+	let response = answer(&query);
+	let len = u16::try_from(response.len()).unwrap().to_be_bytes();
+	stream
+		.write_all(&[&len, response.as_slice()].concat())
+		.await
+		.unwrap();
 }
 
 async fn spawn_mock(behaviour: Behaviour) -> Mock {
-	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+	let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
 	let addr = sock.local_addr().unwrap();
 	let received = Arc::new(AtomicU64::new(0));
 	let counter = received.clone();
 	tokio::spawn(async move {
-		let mut buf = vec![0u8; 65535];
-		loop {
-			let (n, peer) = match sock.recv_from(&mut buf).await {
-				Ok(v) => v,
-				Err(_) => break,
-			};
+		let mut buf = [0u8; 4096];
+		while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
 			let seen = counter.fetch_add(1, Ordering::SeqCst) + 1;
-			let query = decode(&buf[..n]).unwrap();
-			let (ip, delay) = match behaviour {
-				Behaviour::Drop => continue,
+			let query = &buf[..n];
+			let (delay, response) = match behaviour {
+				Behaviour::Silent => continue,
+				Behaviour::SilentUntil(count) if seen <= count => continue,
+				Behaviour::SilentUntil(_) => (0, answer(query)),
+				Behaviour::SilentIfStuck if query[13..].starts_with(b"stuck") => continue,
+				Behaviour::SilentIfStuck => (0, answer(query)),
+				Behaviour::Answer(delay) => (delay, answer(query)),
 				Behaviour::Code(rcode) => {
-					let mut resp = query.clone();
-					resp.metadata.message_type = MessageType::Response;
+					let mut resp = respond(query);
 					resp.metadata.response_code = rcode;
-					resp.metadata.recursion_available = true;
-					let bytes = encode(&resp).unwrap();
-					let _ = sock.send_to(&bytes, peer).await;
-					continue;
+					(0, resp.to_vec().unwrap())
 				}
-				Behaviour::Answer(ip, delay) => (ip, delay),
-				Behaviour::SlowFirst(ip, delay) => (ip, if seen > 1 { 0 } else { delay }),
-				Behaviour::ColdShotOnly(ip) => {
-					if seen.is_multiple_of(2) {
-						continue;
-					}
-					(ip, 0)
+				Behaviour::RejectEdns if respond(query).edns.is_none() => (0, answer(query)),
+				Behaviour::RejectEdns => {
+					let mut resp = respond(query);
+					resp.edns = None;
+					resp.metadata.response_code = ResponseCode::FormErr;
+					(0, resp.to_vec().unwrap())
+				}
+				Behaviour::Truncate => {
+					let mut resp = respond(query);
+					resp.metadata.truncation = true;
+					(0, resp.to_vec().unwrap())
 				}
 			};
-			if delay > 0 {
+			let sock = sock.clone();
+			tokio::spawn(async move {
 				tokio::time::sleep(Duration::from_millis(delay)).await;
-			}
-			let mut resp = query.clone();
-			resp.metadata.message_type = MessageType::Response;
-			resp.metadata.response_code = ResponseCode::NoError;
-			resp.metadata.recursion_available = true;
-			if let Some(q) = query.queries.first() {
-				let rec = Record::from_rdata(q.name().clone(), 60, RData::A(A(ip)));
-				resp.answers.push(rec);
-			}
-			let bytes = encode(&resp).unwrap();
-			let _ = sock.send_to(&bytes, peer).await;
+				let _ = sock.send_to(&response, peer).await;
+			});
 		}
 	});
 	Mock { addr, received }
 }
 
-fn make_query(name: &str) -> Message {
-	let mut msg = Message::new(0x4242, MessageType::Query, OpCode::Query);
-	msg.metadata.recursion_desired = true;
-	let mut q = Query::query(Name::from_str(name).unwrap(), RecordType::A);
-	q.set_query_class(DNSClass::IN);
-	msg.queries.push(q);
-	msg
+fn key(name: &str) -> QueryKey {
+	QueryKey::for_name(name, TYPE_A).unwrap()
 }
 
-fn settings() -> PoolSettings {
-	PoolSettings {
-		query_timeout: Duration::from_millis(400),
-		ewma_alpha: 0.5,
-		bootstrap: vec!["127.0.0.1:1".parse().unwrap()],
-	}
+const TIMEOUT: Duration = Duration::from_millis(400);
+
+fn pool_with_timeout(mocks: &[&Mock], query_timeout: Duration) -> UpstreamPool {
+	let entries: Vec<PoolEntry> = mocks
+		.iter()
+		.map(|m| PoolEntry {
+			spec: m.spec(),
+			name: None,
+		})
+		.collect();
+	let settings = PoolSettings {
+		query_timeout,
+		..Default::default()
+	};
+	UpstreamPool::build(&entries, settings).unwrap()
 }
 
-fn entry(addr: SocketAddr) -> PoolEntry {
-	PoolEntry {
-		spec: format!("udp://{addr}"),
-		name: None,
-	}
+fn pool_of(mocks: &[&Mock]) -> UpstreamPool {
+	pool_with_timeout(mocks, TIMEOUT)
 }
 
-async fn pool_of(addrs: &[SocketAddr]) -> UpstreamPool {
-	let entries: Vec<PoolEntry> = addrs.iter().copied().map(entry).collect();
-	UpstreamPool::build(&entries, settings()).await.unwrap()
-}
-
-fn stat_for(pool: &UpstreamPool, addr: SocketAddr) -> UpstreamStat {
-	pool.stats()
-		.into_iter()
-		.find(|s| s.spec.contains(&addr.to_string()))
+fn stat_for(pool: &UpstreamPool, mock: &Mock) -> UpstreamStat {
+	let mut stats = pool.stats().into_iter();
+	stats
+		.find(|s| s.spec.contains(&mock.addr.to_string()))
 		.unwrap()
 }
 
-#[tokio::test]
-async fn resolves_via_udp_and_restores_id() {
-	let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
-	let pool = pool_of(&[mock.addr]).await;
-
-	let resp = pool.resolve(&make_query("example.com.")).await.unwrap();
-	assert_eq!(resp.message.metadata.id, 0x4242);
-	assert_eq!(resp.message.answers.len(), 1);
-	assert_eq!(resp.upstream, format!("udp://{}", mock.addr));
-	assert_eq!(mock.received.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn successful_probe_seeds_routing_latency() {
-	let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
-	let pool = pool_of(&[mock.addr]).await;
-
-	pool.probe_all().await;
-
-	assert_eq!(
-		mock.received.load(Ordering::SeqCst),
-		2,
-		"one probe is two queries: warm the connection, then measure on it"
-	);
-	let stat = stat_for(&pool, mock.addr);
-	assert!(stat.up);
-	assert!(
-		stat.avg_rtt_ms.is_some(),
-		"first successful probe seeds the routing EWMA"
-	);
-	assert!(stat.last_error.is_none());
-	assert_eq!(stat.total_queries, 0, "probes are not live queries");
-}
-
-#[tokio::test]
-async fn failed_first_shot_marks_down_without_a_second_shot() {
-	let mock = spawn_mock(Behaviour::Drop).await;
-	let pool = pool_of(&[mock.addr]).await;
-
-	pool.probe_all().await;
-
-	assert_eq!(
-		mock.received.load(Ordering::SeqCst),
-		1,
-		"a first shot that fails is the whole probe — no second shot is sent"
-	);
-	let stat = stat_for(&pool, mock.addr);
-	assert!(!stat.up);
-	assert!(
-		stat.avg_rtt_ms.is_none(),
-		"no successful probe yet → no routing latency"
-	);
-	assert!(stat.last_error.is_some());
-}
-
-#[tokio::test]
-async fn refused_probe_marks_upstream_down() {
-	let mock = spawn_mock(Behaviour::Code(ResponseCode::Refused)).await;
-	let pool = pool_of(&[mock.addr]).await;
-
-	pool.probe_all().await;
-
-	assert!(
-		!stat_for(&pool, mock.addr).up,
-		"an upstream that refuses `NS .` is unusable"
-	);
-}
-
-#[tokio::test]
-async fn repeated_warm_shot_failures_never_mark_an_upstream_down() {
-	let mock = spawn_mock(Behaviour::ColdShotOnly(Ipv4Addr::new(1, 2, 3, 4))).await;
-	let pool = pool_of(&[mock.addr]).await;
-
-	for _ in 0..3 {
-		pool.probe_all().await;
+/// asks `count` distinct questions one after another.
+async fn resolve_many(pool: &UpstreamPool, prefix: &str, count: usize) {
+	for i in 0..count {
+		pool.resolve(&key(&format!("{prefix}{i}.test")))
+			.await
+			.unwrap();
 	}
-
-	let stat = stat_for(&pool, mock.addr);
-	assert!(stat.up, "warm-shot failures alone never demote an upstream");
-	assert!(
-		stat.avg_rtt_ms.is_none(),
-		"no cycle yielded a usable latency sample"
-	);
-	assert!(
-		stat.last_error.is_some(),
-		"the warm-shot error is still reported for diagnostics"
-	);
 }
 
 #[tokio::test]
-async fn probe_routes_on_the_second_shot_not_the_connection_setup() {
-	const SETUP_MS: u64 = 200;
-	let mock = spawn_mock(Behaviour::SlowFirst(Ipv4Addr::new(1, 2, 3, 4), SETUP_MS)).await;
-	let pool = pool_of(&[mock.addr]).await;
+async fn resolves_and_normalizes() {
+	let mock = spawn_mock(Behaviour::Answer(0)).await;
+	let pool = pool_of(&[&mock]);
 
-	pool.probe_all().await;
+	let resolved = pool.resolve(&key("example.com")).await.unwrap();
 
-	let rtt = stat_for(&pool, mock.addr)
-		.avg_rtt_ms
-		.expect("the measured shot answered");
-	assert!(
-		rtt < SETUP_MS as f64 / 2.0,
-		"the routing figure skips the setup cost: {rtt}ms"
-	);
-}
-
-#[tokio::test]
-async fn udp_socket_idle_closes_then_redials() {
-	use crate::plain::UdpTransport;
-	use crate::transport::Transport;
-
-	let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
-	let t = UdpTransport::with_idle_timeout(mock.addr, Duration::from_millis(150));
-	let r1 = t.query(&make_query("example.com.")).await.unwrap();
-	assert_eq!(r1.answers.len(), 1);
-	assert!(
-		!t.cached_conn_is_dead().await,
-		"socket should be live immediately after a query"
-	);
-	tokio::time::sleep(Duration::from_millis(350)).await;
-	assert!(
-		t.cached_conn_is_dead().await,
-		"socket should idle-close after the idle window elapses with no traffic"
-	);
-	let r2 = t.query(&make_query("example.com.")).await.unwrap();
-	assert_eq!(r2.answers.len(), 1);
-	assert!(
-		!t.cached_conn_is_dead().await,
-		"re-dial should install a fresh, live socket"
-	);
-	assert_eq!(mock.received.load(Ordering::SeqCst), 2);
+	let message = Message::parse(&resolved.response).unwrap();
+	assert_eq!(message.question(), key("example.com").question());
+	assert_eq!(message.answers().next().unwrap().data, [1, 2, 3, 4]);
+	assert_eq!(*resolved.upstream, *mock.spec());
+	assert_eq!(mock.received(), 1);
+	let stat = stat_for(&pool, &mock);
+	assert!(stat.up && stat.avg_rtt_ms.is_some());
 }
 
 #[tokio::test]
 async fn single_flight_coalesces_identical_queries() {
-	let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(9, 9, 9, 9), 150)).await;
-	let pool = Arc::new(pool_of(&[mock.addr]).await);
+	let mock = spawn_mock(Behaviour::Answer(150)).await;
+	let pool = pool_of(&[&mock]);
+	let (same, other) = (
+		key("dedup.test"),
+		QueryKey::for_name("dedup.test", TYPE_AAAA).unwrap(),
+	);
 
-	let mut handles = Vec::new();
-	for _ in 0..16 {
-		let p = pool.clone();
-		handles.push(tokio::spawn(async move {
-			p.resolve(&make_query("dedup.test.")).await.is_ok()
-		}));
-	}
-	for h in handles {
-		assert!(h.await.unwrap());
-	}
-	assert_eq!(mock.received.load(Ordering::SeqCst), 1);
+	let results = futures::future::join_all((0..16).map(|_| pool.resolve(&same))).await;
+	assert!(results.iter().all(|r| r.is_ok()));
+	assert_eq!(mock.received(), 1);
+
+	pool.resolve(&other).await.unwrap();
+	pool.resolve(&same).await.unwrap();
+	assert_eq!(mock.received(), 3, "only concurrent queries are joined");
 }
 
 #[tokio::test]
-async fn sequential_failover_to_healthy_upstream() {
-	let dead = spawn_mock(Behaviour::Drop).await;
-	let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(5, 5, 5, 5), 0)).await;
-	let pool = pool_of(&[dead.addr, good.addr]).await;
+async fn silent_upstream_is_backed_up_early_and_taken_out() {
+	let silent = spawn_mock(Behaviour::Silent).await;
+	let good = spawn_mock(Behaviour::Answer(0)).await;
+	let pool = pool_with_timeout(&[&silent, &good], Duration::from_secs(5));
 
-	let resp = pool.resolve(&make_query("failover.test.")).await.unwrap();
-	assert_eq!(resp.message.answers.len(), 1);
-	assert!(good.received.load(Ordering::SeqCst) >= 1);
-}
-
-#[tokio::test]
-async fn dead_from_start_upstream_is_demoted() {
-	let dead = spawn_mock(Behaviour::Drop).await;
-	let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(4, 4, 4, 4), 0)).await;
-	let pool = pool_of(&[dead.addr, good.addr]).await;
-	let r1 = pool.resolve(&make_query("a.test.")).await.unwrap();
-	assert_eq!(r1.upstream, format!("udp://{}", good.addr));
+	let start = Instant::now();
+	let resolved = pool.resolve(&key("a.test")).await.unwrap();
+	assert_eq!(*resolved.upstream, *good.spec());
 	assert!(
-		!stat_for(&pool, dead.addr).up,
-		"a dead-from-start upstream must be marked down"
+		start.elapsed() < Duration::from_secs(2),
+		"well before the query timeout"
 	);
-	let before = dead.received.load(Ordering::SeqCst);
-	let r2 = pool.resolve(&make_query("b.test.")).await.unwrap();
-	assert_eq!(r2.upstream, format!("udp://{}", good.addr));
-	assert_eq!(
-		dead.received.load(Ordering::SeqCst),
-		before,
-		"the demoted upstream should receive no further queries"
-	);
+	assert!(!stat_for(&pool, &silent).up);
+	assert_eq!(stat_for(&pool, &silent).total_failures, 1);
+
+	let before = silent.received();
+	resolve_many(&pool, "b", 3).await;
+	assert_eq!(silent.received(), before, "a down upstream gets no queries");
 }
 
 #[tokio::test]
-async fn prefers_fastest_upstream_after_probing() {
-	let slow = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 1, 1, 1), 120)).await;
-	let fast = spawn_mock(Behaviour::Answer(Ipv4Addr::new(2, 2, 2, 2), 0)).await;
-	let pool = pool_of(&[slow.addr, fast.addr]).await;
+async fn slow_answer_beats_a_slower_backup() {
+	let slow = spawn_mock(Behaviour::Answer(1200)).await;
+	let slower = spawn_mock(Behaviour::Answer(600)).await;
+	let pool = pool_with_timeout(&[&slow, &slower], Duration::from_secs(5));
 
-	pool.probe_all().await;
-	let baseline_slow = slow.received.load(Ordering::SeqCst);
-	let baseline_fast = fast.received.load(Ordering::SeqCst);
+	let resolved = pool.resolve(&key("a.test")).await.unwrap();
 
-	for _ in 0..3 {
-		pool.resolve(&make_query("speed.test.")).await.unwrap();
-	}
-	assert_eq!(slow.received.load(Ordering::SeqCst), baseline_slow);
-	assert_eq!(fast.received.load(Ordering::SeqCst), baseline_fast + 3);
-
-	assert!(stat_for(&pool, fast.addr).avg_rtt_ms.unwrap() < 50.0);
+	assert_eq!(
+		*resolved.upstream,
+		*slow.spec(),
+		"the first attempt stays in the race"
+	);
+	assert_eq!(slower.received(), 1);
+	assert!(stat_for(&pool, &slow).up && stat_for(&pool, &slower).up);
 }
 
 #[tokio::test]
-async fn known_leader_preferred_over_freshly_added_unknown() {
-	let known = spawn_mock(Behaviour::Answer(Ipv4Addr::new(5, 5, 5, 5), 0)).await;
-	let old = pool_of(&[known.addr]).await;
-	old.probe_all().await;
-	let known_after_warmup = known.received.load(Ordering::SeqCst);
-	let added = spawn_mock(Behaviour::Answer(Ipv4Addr::new(9, 9, 9, 9), 0)).await;
-	let new = pool_of(&[added.addr, known.addr]).await;
-	new.adopt_health_from(&old);
-
-	let resp = new.resolve(&make_query("live.test.")).await.unwrap();
-	assert_eq!(
-		resp.upstream,
-		format!("udp://{}", known.addr),
-		"a sampled leader must be preferred over an unsampled newcomer"
-	);
-	assert_eq!(
-		added.received.load(Ordering::SeqCst),
-		0,
-		"the unsampled newcomer must not receive the live query"
-	);
-	assert_eq!(
-		known.received.load(Ordering::SeqCst),
-		known_after_warmup + 1
-	);
+async fn upstreams_asked_after_the_winner_are_not_blamed() {
+	let a = spawn_mock(Behaviour::Answer(2500)).await;
+	let b = spawn_mock(Behaviour::Answer(2500)).await;
+	let c = spawn_mock(Behaviour::Answer(2500)).await;
+	let pool = pool_with_timeout(&[&a, &b, &c], Duration::from_secs(5));
+	pool.resolve(&key("slow.test")).await.unwrap();
+	assert!(pool.stats().iter().all(|s| s.up));
 }
 
 #[tokio::test]
-async fn leadership_is_sticky_within_the_switch_margin() {
-	let a = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 1, 1, 1), 0)).await;
-	let b = spawn_mock(Behaviour::Answer(Ipv4Addr::new(2, 2, 2, 2), 0)).await;
-	let pool = pool_of(&[a.addr, b.addr]).await;
-	pool.probe_all().await;
-	let a_up = pool.upstreams()[0].clone();
-	let b_up = pool.upstreams()[1].clone();
-	let leads = |pool: &UpstreamPool, who: &Arc<Upstream>| Arc::ptr_eq(&pool.ordered()[0], who);
-	a_up.set_routing_latency_for_test(15.0);
-	b_up.set_routing_latency_for_test(24.0);
-	assert!(leads(&pool, &a_up));
-	a_up.set_routing_latency_for_test(24.0);
-	b_up.set_routing_latency_for_test(23.0);
-	assert!(
-		leads(&pool, &a_up),
-		"incumbent held while the challenger leads by less than the switch margin"
-	);
-	a_up.set_routing_latency_for_test(24.0);
-	b_up.set_routing_latency_for_test(15.0);
-	assert!(
-		leads(&pool, &b_up),
-		"a challenger past the switch margin takes leadership"
-	);
-	a_up.set_routing_latency_for_test(14.0);
-	b_up.set_routing_latency_for_test(15.0);
-	assert!(
-		leads(&pool, &b_up),
-		"the new incumbent is itself held within the margin"
-	);
+async fn unanswerable_name_leaves_every_upstream_in_rotation() {
+	let a = spawn_mock(Behaviour::SilentUntil(1)).await;
+	let b = spawn_mock(Behaviour::SilentUntil(1)).await;
+	let pool = pool_of(&[&a, &b]);
+	assert!(pool.resolve(&key("lame.test")).await.is_err());
+	assert_eq!((a.received(), b.received()), (1, 1));
+	assert!(stat_for(&pool, &a).up && stat_for(&pool, &b).up);
+	assert_eq!(stat_for(&pool, &a).total_failures, 1);
+	pool.resolve(&key("good.test")).await.unwrap();
 }
 
 #[tokio::test]
-async fn recent_hard_failure_yields_leadership_then_reclaims_on_recovery() {
-	let a = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 1, 1, 1), 0)).await;
-	let b = spawn_mock(Behaviour::Answer(Ipv4Addr::new(2, 2, 2, 2), 0)).await;
-	let pool = pool_of(&[a.addr, b.addr]).await;
-	pool.probe_all().await;
-	let a_up = pool.upstreams()[0].clone();
-	let b_up = pool.upstreams()[1].clone();
-	let leads = |pool: &UpstreamPool, who: &Arc<Upstream>| Arc::ptr_eq(&pool.ordered()[0], who);
-	a_up.set_routing_latency_for_test(15.0);
-	b_up.set_routing_latency_for_test(17.0);
-	assert!(leads(&pool, &a_up), "clean fast upstream leads");
-	a_up.set_recent_failure_for_test();
-	b_up.set_routing_latency_for_test(17.0); // re-assert B clean; A stays 15ms
-	assert!(
-		leads(&pool, &b_up),
-		"a down upstream must not be held as leader over a clean peer"
-	);
-	a_up.set_routing_latency_for_test(15.0); // clears consecutive_failures
-	assert!(
-		leads(&pool, &b_up),
-		"a recovered-but-near-tied upstream doesn't reclaim; the incumbent is held"
-	);
-	a_up.set_routing_latency_for_test(5.0);
-	assert!(
-		leads(&pool, &a_up),
-		"a recovered upstream that clears the switch margin reclaims leadership"
-	);
-}
-async fn wait_for(mut cond: impl FnMut() -> bool, timeout: Duration) {
-	let start = std::time::Instant::now();
-	while !cond() {
-		assert!(
-			start.elapsed() < timeout,
-			"condition not met within {timeout:?}"
-		);
-		tokio::time::sleep(Duration::from_millis(20)).await;
-	}
-}
+async fn a_name_that_only_one_upstream_is_stuck_on_does_not_take_it_down() {
+	let leader = spawn_mock(Behaviour::SilentIfStuck).await;
+	let backup = spawn_mock(Behaviour::Answer(50)).await;
+	let pool = pool_with_timeout(&[&leader, &backup], Duration::from_secs(5));
+	// long enough to end the trial of the backup.
+	resolve_many(&pool, "warm", 20).await;
 
-#[tokio::test]
-async fn per_upstream_probe_fires_once_then_defers() {
-	let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(8, 8, 8, 8), 0)).await;
-	let mut pool = pool_of(&[mock.addr]).await;
-
-	assert_eq!(mock.received.load(Ordering::SeqCst), 0);
-	pool.start_probing();
-
-	wait_for(
-		|| mock.received.load(Ordering::SeqCst) >= 2,
-		Duration::from_secs(4),
-	)
-	.await;
-	assert_eq!(
-		mock.received.load(Ordering::SeqCst),
-		2,
-		"a never-sampled upstream is probed once on start (two shots)"
-	);
-	tokio::time::sleep(Duration::from_millis(300)).await;
-	assert_eq!(
-		mock.received.load(Ordering::SeqCst),
-		2,
-		"a freshly-probed (healthy) upstream is not re-probed within the window"
-	);
-}
-
-#[tokio::test]
-async fn reload_carries_upstream_stats() {
-	let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(6, 6, 6, 6), 0)).await;
-	let old = pool_of(&[mock.addr]).await;
-	old.resolve(&make_query("stats.test.")).await.unwrap();
-	assert_eq!(stat_for(&old, mock.addr).total_queries, 1);
-	let added = spawn_mock(Behaviour::Answer(Ipv4Addr::new(1, 2, 3, 4), 0)).await;
-	let new = pool_of(&[mock.addr, added.addr]).await;
-	new.adopt_health_from(&old);
-
-	assert_eq!(
-		stat_for(&new, mock.addr).total_queries,
-		1,
-		"an unchanged upstream keeps its stats across reload"
-	);
-	assert_eq!(
-		stat_for(&new, added.addr).total_queries,
-		0,
-		"a newly added upstream starts with blank stats"
-	);
-}
-
-#[tokio::test]
-async fn reload_matches_upstreams_by_endpoint_not_spelling() {
-	let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(3, 3, 3, 3), 0)).await;
-	let old = pool_of(&[mock.addr]).await;
-	old.resolve(&make_query("respell.test.")).await.unwrap();
-
-	let bare = PoolEntry {
-		spec: mock.addr.to_string(), // no `udp://` scheme
-		name: None,
+	let others = async {
+		tokio::time::sleep(PATIENCE / 2).await;
+		resolve_many(&pool, "fine", 10).await;
 	};
-	let new = UpstreamPool::build(&[bare], settings()).await.unwrap();
+	let stuck = key("stuck.test");
+	let (resolved, ()) = tokio::join!(pool.resolve(&stuck), others);
+
+	assert_eq!(*resolved.unwrap().upstream, *backup.spec());
+	let stat = stat_for(&pool, &leader);
+	assert!(stat.up);
+	assert_eq!(stat.total_failures, 1);
+}
+
+#[tokio::test]
+async fn learns_the_fastest_upstream_from_live_queries() {
+	let slow = spawn_mock(Behaviour::Answer(60)).await;
+	let fast = spawn_mock(Behaviour::Answer(0)).await;
+	let pool = pool_of(&[&slow, &fast]);
+
+	resolve_many(&pool, "learn", 30).await;
+	let before = slow.received();
+	resolve_many(&pool, "settled", 20).await;
+
+	assert_eq!(slow.received(), before);
+	assert!(stat_for(&pool, &fast).avg_rtt_ms < stat_for(&pool, &slow).avg_rtt_ms);
+}
+
+#[tokio::test]
+async fn fails_over_past_error_responses_without_marking_down() {
+	for rcode in [ResponseCode::ServFail, ResponseCode::Refused] {
+		let failing = spawn_mock(Behaviour::Code(rcode)).await;
+		let good = spawn_mock(Behaviour::Answer(50)).await;
+		let pool = pool_of(&[&failing, &good]);
+
+		for name in ["a.test", "b.test"] {
+			let start = Instant::now();
+			let resolved = pool.resolve(&key(name)).await.unwrap();
+			assert_eq!(*resolved.upstream, *good.spec());
+			assert!(start.elapsed() < TIMEOUT, "errors need no patience");
+		}
+
+		let stat = stat_for(&pool, &failing);
+		assert!(stat.up, "{rcode} may be specific to the query");
+		assert!(stat.total_failures >= 1);
+		assert!(stat.avg_rtt_ms.is_none(), "errors are not latency samples");
+	}
+}
+
+#[tokio::test]
+async fn returns_the_error_response_if_nothing_better_comes() {
+	let servfail = spawn_mock(Behaviour::Code(ResponseCode::ServFail)).await;
+	let refused = spawn_mock(Behaviour::Code(ResponseCode::Refused)).await;
+	let pool = pool_of(&[&servfail, &refused]);
+	let resolved = pool.resolve(&key("a.test")).await.unwrap();
+	let rcode = Message::parse(&resolved.response).unwrap().rcode();
+	assert!([RCODE_SERVFAIL, RCODE_REFUSED].contains(&rcode));
+	assert_ne!(rcode, RCODE_NOERROR);
+}
+
+/// an address where nothing listens, so that queries fail at once.
+async fn unreachable() -> Mock {
+	let addr = UdpSocket::bind("127.0.0.1:0")
+		.await
+		.unwrap()
+		.local_addr()
+		.unwrap();
+	Mock {
+		addr,
+		received: Arc::default(),
+	}
+}
+
+#[tokio::test]
+async fn all_down_tries_only_one_upstream() {
+	let (a, b) = (unreachable().await, unreachable().await);
+	let pool = pool_of(&[&a, &b]);
+	let failures = || {
+		let stats = pool.stats();
+		assert!(stats.iter().all(|s| !s.up));
+		stats.iter().map(|s| s.total_failures).sum::<u64>()
+	};
+	assert!(pool.resolve(&key("a.test")).await.is_err());
+	assert_eq!(failures(), 2);
+	assert!(pool.resolve(&key("b.test")).await.is_err());
+	assert_eq!(failures(), 3);
+}
+
+#[tokio::test]
+async fn retries_without_edns_after_formerr() {
+	let old = spawn_mock(Behaviour::RejectEdns).await;
+	let pool = pool_of(&[&old]);
+	let resolved = pool.resolve(&key("a.test")).await.unwrap();
+	assert_eq!(
+		Message::parse(&resolved.response)
+			.unwrap()
+			.answers()
+			.count(),
+		1
+	);
+}
+
+#[tokio::test]
+async fn tcp_servers_may_close_after_one_response() {
+	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let spec = format!("tcp://{}", listener.local_addr().unwrap());
+	tokio::spawn(async move {
+		while let Ok((mut stream, _)) = listener.accept().await {
+			tokio::spawn(async move { answer_tcp(&mut stream).await });
+		}
+	});
+	let entry = PoolEntry { spec, name: None };
+	let pool = UpstreamPool::build(&[entry], PoolSettings::default()).unwrap();
+	let keys: Vec<QueryKey> = (0..8).map(|i| key(&format!("t{i}.test"))).collect();
+	let results = futures::future::join_all(keys.iter().map(|k| pool.resolve(k))).await;
+	assert!(results.iter().all(|r| r.is_ok()));
+}
+
+#[tokio::test]
+async fn empty_pool_errors() {
+	assert!(pool_of(&[]).resolve(&key("a.test")).await.is_err());
+}
+
+#[tokio::test]
+async fn recovery_probe_brings_an_upstream_back() {
+	let flaky = spawn_mock(Behaviour::SilentUntil(1)).await;
+	let good = spawn_mock(Behaviour::Answer(0)).await;
+	let pool = pool_of(&[&flaky, &good]);
+	pool.resolve(&key("a.test")).await.unwrap();
+	assert!(!stat_for(&pool, &flaky).up);
+
+	let start = Instant::now();
+	while !stat_for(&pool, &flaky).up {
+		assert!(
+			start.elapsed() < Duration::from_secs(8),
+			"probed within the first delay"
+		);
+		tokio::time::sleep(Duration::from_millis(50)).await;
+	}
+	assert_eq!(
+		stat_for(&pool, &flaky).total_queries,
+		1,
+		"probes are not live queries"
+	);
+}
+
+#[tokio::test]
+async fn recovery_stops_with_its_pool() {
+	let silent = spawn_mock(Behaviour::Silent).await;
+	let good = spawn_mock(Behaviour::Answer(0)).await;
+	let pool = pool_of(&[&silent, &good]);
+	pool.resolve(&key("a.test")).await.unwrap();
+	assert!(!stat_for(&pool, &silent).up);
+	let before = silent.received();
+	drop(pool);
+	tokio::time::sleep(Duration::from_secs(7)).await;
+	assert_eq!(silent.received(), before);
+}
+
+#[tokio::test]
+async fn reload_carries_health_by_endpoint() {
+	let mock = spawn_mock(Behaviour::Answer(0)).await;
+	let old = pool_of(&[&mock]);
+	old.resolve(&key("a.test")).await.unwrap();
+
+	let added = spawn_mock(Behaviour::Answer(0)).await;
+	let entry = |spec: String| PoolEntry { spec, name: None };
+	// without the `udp://` scheme.
+	let entries = [entry(mock.addr.to_string()), entry(added.spec())];
+	let new = UpstreamPool::build(&entries, PoolSettings::default()).unwrap();
 	new.adopt_health_from(&old);
 
+	assert_eq!(stat_for(&new, &mock).total_queries, 1);
+	assert!(stat_for(&new, &mock).avg_rtt_ms.is_some());
+	assert_eq!(stat_for(&new, &added).total_queries, 0);
+}
+
+#[tokio::test]
+async fn truncated_udp_response_is_fetched_over_tcp() {
+	let mock = spawn_mock(Behaviour::Truncate).await;
+	let listener = TcpListener::bind(mock.addr).await.unwrap();
+	tokio::spawn(async move {
+		let (mut stream, _) = listener.accept().await.unwrap();
+		answer_tcp(&mut stream).await;
+	});
+	let pool = pool_of(&[&mock]);
+	let resolved = pool.resolve(&key("big.test")).await.unwrap();
 	assert_eq!(
-		stat_for(&new, mock.addr).total_queries,
-		1,
-		"a re-spelled upstream is recognized as the same and keeps its stats"
+		Message::parse(&resolved.response)
+			.unwrap()
+			.answers()
+			.count(),
+		1
 	);
-}
-
-#[tokio::test]
-async fn probing_runs_regardless_of_live_traffic() {
-	let mock = spawn_mock(Behaviour::Answer(Ipv4Addr::new(7, 7, 7, 7), 0)).await;
-	let mut pool = pool_of(&[mock.addr]).await;
-
-	pool.resolve(&make_query("fresh.test.")).await.unwrap();
-	let after_query = mock.received.load(Ordering::SeqCst);
-
-	pool.start_probing();
-	wait_for(
-		|| mock.received.load(Ordering::SeqCst) > after_query,
-		Duration::from_secs(4),
-	)
-	.await;
-}
-
-#[tokio::test]
-async fn all_upstreams_down_errors() {
-	let dead = spawn_mock(Behaviour::Drop).await;
-	let pool = pool_of(&[dead.addr]).await;
-	let err = pool.resolve(&make_query("nope.test.")).await;
-	assert!(err.is_err());
-}
-
-#[tokio::test]
-async fn fails_over_past_a_fast_servfail() {
-	let servfail = spawn_mock(Behaviour::Code(ResponseCode::ServFail)).await;
-	let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(7, 7, 7, 7), 0)).await;
-	let pool = pool_of(&[servfail.addr, good.addr]).await;
-
-	let resp = pool.resolve(&make_query("sf.test.")).await.unwrap();
-	assert_eq!(resp.message.metadata.response_code, ResponseCode::NoError);
-	assert_eq!(resp.message.answers.len(), 1);
-	assert_eq!(resp.upstream, format!("udp://{}", good.addr));
-	assert!(servfail.received.load(Ordering::SeqCst) >= 1);
-	let sf_stat = stat_for(&pool, servfail.addr);
-	assert!(sf_stat.up, "a SERVFAIL must not mark the upstream down");
-	assert!(
-		sf_stat.avg_rtt_ms.is_none(),
-		"a SERVFAIL must not be recorded as a latency sample"
-	);
-}
-
-#[tokio::test]
-async fn live_refused_fails_over_without_marking_down() {
-	let refused = spawn_mock(Behaviour::Code(ResponseCode::Refused)).await;
-	let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(8, 8, 8, 8), 0)).await;
-	let pool = pool_of(&[refused.addr, good.addr]).await;
-
-	for name in ["ref1.test.", "ref2.test."] {
-		let resp = pool.resolve(&make_query(name)).await.unwrap();
-		assert_eq!(resp.upstream, format!("udp://{}", good.addr));
-	}
-
-	let stat = stat_for(&pool, refused.addr);
-	assert!(stat.up, "a REFUSED answer may be query-specific");
-	assert_eq!(
-		stat.total_failures, 2,
-		"but it still counts as a failed query"
-	);
-}
-
-#[tokio::test]
-async fn failover_stops_at_the_budget() {
-	let a = spawn_mock(Behaviour::Drop).await;
-	let b = spawn_mock(Behaviour::Drop).await;
-	let c = spawn_mock(Behaviour::Drop).await;
-	let pool = pool_of(&[a.addr, b.addr, c.addr]).await;
-	let timeout = settings().query_timeout;
-
-	let start = std::time::Instant::now();
-	assert!(pool.resolve(&make_query("budget.test.")).await.is_err());
-	let elapsed = start.elapsed();
-
-	assert!(
-		elapsed < timeout * 3,
-		"two timed-out attempts spend the budget: {elapsed:?}"
-	);
-	assert_eq!(c.received.load(Ordering::SeqCst), 0);
-	assert!(stat_for(&pool, c.addr).up, "an untried upstream stays up");
-}
-
-#[tokio::test]
-async fn fast_failures_do_not_spend_the_budget() {
-	let dead = spawn_mock(Behaviour::Drop).await;
-	let servfail = spawn_mock(Behaviour::Code(ResponseCode::ServFail)).await;
-	let good = spawn_mock(Behaviour::Answer(Ipv4Addr::new(7, 7, 7, 7), 0)).await;
-	let pool = pool_of(&[dead.addr, servfail.addr, good.addr]).await;
-
-	let resp = pool.resolve(&make_query("fast.test.")).await.unwrap();
-
-	assert_eq!(
-		resp.upstream,
-		format!("udp://{}", good.addr),
-		"one timeout plus a fast SERVFAIL still leaves room for a third attempt"
-	);
-}
-
-#[tokio::test]
-async fn all_down_tries_only_the_best_upstream() {
-	let a = spawn_mock(Behaviour::Drop).await;
-	let b = spawn_mock(Behaviour::Drop).await;
-	let pool = pool_of(&[a.addr, b.addr]).await;
-
-	assert!(pool.resolve(&make_query("down1.test.")).await.is_err());
-	assert!(!stat_for(&pool, a.addr).up && !stat_for(&pool, b.addr).up);
-	let before = a.received.load(Ordering::SeqCst) + b.received.load(Ordering::SeqCst);
-
-	assert!(pool.resolve(&make_query("down2.test.")).await.is_err());
-	let after = a.received.load(Ordering::SeqCst) + b.received.load(Ordering::SeqCst);
-	assert_eq!(after - before, 1, "one last-resort attempt, not a sweep");
-}
-
-#[tokio::test]
-async fn all_servfail_returns_the_servfail() {
-	let servfail = spawn_mock(Behaviour::Code(ResponseCode::ServFail)).await;
-	let pool = pool_of(&[servfail.addr]).await;
-
-	let resp = pool.resolve(&make_query("allsf.test.")).await.unwrap();
-	assert_eq!(resp.message.metadata.response_code, ResponseCode::ServFail);
-	assert_eq!(resp.message.metadata.id, 0x4242, "caller id is restored");
-}
-
-#[test]
-fn spec_parsing_smoke() {
-	assert!(UpstreamSpec::parse("https://dns.google/dns-query").is_ok());
-	assert!(UpstreamSpec::parse("garbage://x").is_err());
-}
-
-fn live_settings() -> PoolSettings {
-	PoolSettings {
-		query_timeout: Duration::from_secs(8),
-		ewma_alpha: 0.3,
-		bootstrap: vec![],
-	}
 }
 
 async fn live_resolve(spec: &str) {
-	let pool = UpstreamPool::build(
-		&[PoolEntry {
-			spec: spec.into(),
-			name: None,
-		}],
-		live_settings(),
-	)
-	.await
-	.expect("build pool");
-	let resp = pool
-		.resolve(&make_query("example.com."))
-		.await
-		.unwrap_or_else(|e| panic!("{spec} failed: {e}"));
-	assert!(
-		resp.message
-			.answers
-			.iter()
-			.any(|r| matches!(&r.data, RData::A(_))),
-		"{spec} returned no A records"
-	);
+	let entry = PoolEntry {
+		spec: spec.into(),
+		name: None,
+	};
+	let pool = UpstreamPool::build(&[entry], PoolSettings::default()).unwrap();
+	for name in ["example.com", "example.org"] {
+		let resolved = pool
+			.resolve(&key(name))
+			.await
+			.unwrap_or_else(|e| panic!("{spec} failed: {e}"));
+		let message = Message::parse(&resolved.response).unwrap();
+		assert!(message.answers().any(|r| r.rtype == TYPE_A), "{spec}");
+		println!("{spec}: {:.1} ms", resolved.rtt_ms);
+	}
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "needs network access"]
 async fn live_udp() {
 	live_resolve("1.1.1.1").await;
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "needs network access"]
+async fn live_tcp() {
+	live_resolve("tcp://1.1.1.1").await;
+}
+
+#[tokio::test]
+#[ignore = "needs network access"]
 async fn live_dot() {
 	live_resolve("tls://1.1.1.1").await;
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "needs network access"]
 async fn live_doh() {
 	live_resolve("https://cloudflare-dns.com/dns-query").await;
 }
 
 #[tokio::test]
-#[ignore]
+#[ignore = "needs network access"]
+async fn live_doh3() {
+	live_resolve("h3://cloudflare-dns.com/dns-query").await;
+}
+
+#[tokio::test]
+#[ignore = "needs network access"]
 async fn live_doq() {
 	live_resolve("quic://dns.adguard-dns.com").await;
 }

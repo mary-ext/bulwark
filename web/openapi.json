@@ -2340,7 +2340,7 @@
               "null"
             ],
             "format": "double",
-            "description": "smoothed probe latency in milliseconds; `null` until probed."
+            "description": "smoothed time to answer live queries in milliseconds; `null` until it answered one."
           },
           "kind": {
             "$ref": "#/components/schemas/TransportKindDto",

@@ -3,7 +3,6 @@
 //! run with `cargo run --release --example transport_footprint -p bulwark`.
 
 use std::net::Ipv4Addr;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,9 +11,11 @@ use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
 
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
+use bulwark_wire::consts::TYPE_A;
+use bulwark_wire::query::QueryKey;
+use hickory_proto::op::{Message, MessageType, ResponseCode};
 use hickory_proto::rr::rdata::A;
-use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
+use hickory_proto::rr::{RData, Record};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 
@@ -51,18 +52,8 @@ fn mark(label: &str, prev: &mut u64) {
 	*prev = now;
 }
 
-fn query(name: &str, rtype: RecordType) -> Message {
-	let mut m = Message::new(rand::random(), MessageType::Query, OpCode::Query);
-	m.metadata.recursion_desired = true;
-	let fqdn = if name.ends_with('.') {
-		name.to_string()
-	} else {
-		format!("{name}.")
-	};
-	let mut q = Query::query(Name::from_str(&fqdn).unwrap(), rtype);
-	q.set_query_class(DNSClass::IN);
-	m.queries.push(q);
-	m
+fn query(name: &str) -> QueryKey {
+	QueryKey::for_name(name, TYPE_A).unwrap()
 }
 
 fn answer(query: &Message) -> Message {
@@ -164,7 +155,7 @@ fn report(label: &str, mut ns: Vec<u64>) {
 	);
 }
 
-async fn build_pool(spec: &str) -> Arc<UpstreamPool> {
+fn build_pool(spec: &str) -> Arc<UpstreamPool> {
 	Arc::new(
 		UpstreamPool::build(
 			&[PoolEntry {
@@ -174,10 +165,8 @@ async fn build_pool(spec: &str) -> Arc<UpstreamPool> {
 			PoolSettings {
 				query_timeout: Duration::from_secs(5),
 				bootstrap: vec![],
-				..Default::default()
 			},
 		)
-		.await
 		.unwrap_or_else(|e| panic!("build pool for {spec}: {e}")),
 	)
 }
@@ -207,12 +196,10 @@ async fn main() {
 	};
 	mark("mock upstream up", &mut rss);
 
-	let pool = build_pool(&spec).await;
+	let pool = build_pool(&spec);
 	mark("pool built (not yet dialed)", &mut rss);
 	let t = Instant::now();
-	let cold = pool
-		.resolve(&query("cold-start.probe.example", RecordType::A))
-		.await;
+	let cold = pool.resolve(&query("cold-start.probe.example")).await;
 	if cold.is_err() {
 		eprintln!(
 			"  cold resolve FAILED ({:?}) — are loopback sockets allowed here?",
@@ -239,10 +226,10 @@ async fn main() {
 				if i >= burst {
 					break;
 				}
-				let q = query(
-					&format!("b{i}-{}.burst.probe.example", rand::random::<u32>()),
-					RecordType::A,
-				);
+				let q = query(&format!(
+					"b{i}-{}.burst.probe.example",
+					rand::random::<u32>()
+				));
 				let t = Instant::now();
 				if pool.resolve(&q).await.is_ok() {
 					lat.lock().push(t.elapsed().as_nanos() as u64);
@@ -264,11 +251,8 @@ async fn main() {
 
 	println!(
 		"\n  Read the (Δ) on 'after first miss' as the per-upstream cost the\n  \
-         persistent {transport} transport allocates on first use, and the\n  \
-         'after idle' line as how much of it stays resident at rest. Multiply by\n  \
-         your upstream count. For plain UDP that buffer is the dominant term and\n  \
-         buys no handshake savings; for TLS/QUIC transports the retained state is\n  \
-         larger but does save a handshake on the next burst after idle."
+         {transport} transport allocates on first use, and the 'after idle' line\n  \
+         as how much of it stays resident at rest. Multiply by your upstream count."
 	);
 	println!("\n== done ==");
 }

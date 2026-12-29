@@ -57,6 +57,8 @@ pub mod consts {
 
 	/// third header byte: the message is a response.
 	pub(crate) const QR: u8 = 0x80;
+	/// third header byte: the kind of query, zero for ordinary ones.
+	pub(crate) const OPCODE: u8 = 0x78;
 	/// third header byte: the message was truncated.
 	pub(crate) const TC: u8 = 0x02;
 	/// third header byte: recursion desired.

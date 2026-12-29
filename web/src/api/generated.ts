@@ -365,7 +365,7 @@ export type StatusResponse = {
 };
 export type TransportKindDto = "udp" | "tcp" | "tls" | "https" | "quic";
 export type UpstreamStatDto = {
-    /** smoothed probe latency in milliseconds; `null` until probed. */
+    /** smoothed time to answer live queries in milliseconds; `null` until it answered one. */
     avg_rtt_ms?: number | null;
     /** protocol used to reach the upstream. */
     kind: TransportKindDto;

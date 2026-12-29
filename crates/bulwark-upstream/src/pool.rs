@@ -1,27 +1,32 @@
-//! upstream selection, sequential failover, request coalescing, and health probes.
+//! upstream health, staggered failover, and request coalescing.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
+use bulwark_wire::consts::{
+	RCODE_FORMERR, RCODE_NOTIMP, RCODE_REFUSED, RCODE_SERVFAIL, TYPE_A, TYPE_NS,
+};
+use bulwark_wire::message::Message;
+use bulwark_wire::query::QueryKey;
+use bulwark_wire::response::normalize;
 use futures::future::{BoxFuture, Shared};
-use futures::FutureExt;
-use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
-use hickory_proto::rr::{DNSClass, Name, RecordType};
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Notify;
 
 use crate::bootstrap::{Bootstrap, SharedBootstrap};
+use crate::connection::{PerQuery, Persistent};
 use crate::doh::DohTransport;
-use crate::doq::DoqTransport;
-use crate::dot::DotTransport;
+use crate::doq::QuicDialer;
 use crate::error::{Result, SharedResult, UpstreamError};
-use crate::plain::{TcpTransport, UdpTransport};
-use crate::spec::{Host, TransportKind, UpstreamSpec};
-use crate::transport::{normalize_upstream_edns, QueryKey, Transport};
+use crate::selection::{Selector, Standing};
+use crate::spec::{TransportKind, UpstreamSpec};
+use crate::stream::{TcpDialer, TlsDialer};
+use crate::transport::{Transport, IDLE_TIMEOUT};
+use crate::udp::UdpTransport;
 
 // #region settings
 
@@ -39,9 +44,7 @@ pub struct PoolEntry {
 pub struct PoolSettings {
 	/// per-attempt query timeout.
 	pub query_timeout: Duration,
-	/// EWMA smoothing factor for latency (0..1, higher = more reactive).
-	pub ewma_alpha: f64,
-	/// Plain-DNS bootstrap servers for resolving DoT/DoH/DoQ hostnames.
+	/// Plain-DNS bootstrap servers for resolving upstream hostnames.
 	pub bootstrap: Vec<SocketAddr>,
 }
 
@@ -49,7 +52,6 @@ impl Default for PoolSettings {
 	fn default() -> Self {
 		Self {
 			query_timeout: Duration::from_secs(5),
-			ewma_alpha: 0.2,
 			bootstrap: Vec::new(),
 		}
 	}
@@ -59,8 +61,15 @@ impl Default for PoolSettings {
 
 // #region tuning
 
-/// probe cadence for healthy upstreams.
-const PROBE_WINDOW: Duration = Duration::from_secs(300);
+/// how long an upstream may stay silent before the next one is asked as well. healthy upstreams
+/// practically never take this long, while waiting out the whole query timeout helps nobody.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(1);
+
+/// stop starting attempts after this many query timeouts have elapsed.
+const FAILOVER_BUDGET: u32 = 2;
+
+/// weight of a new sample in the latency estimate, once there are enough of them.
+const LATENCY_ALPHA: f64 = 0.05;
 
 /// initial recovery probe delay.
 const DOWN_PROBE_BASE: Duration = Duration::from_secs(5);
@@ -69,8 +78,8 @@ const DOWN_PROBE_BASE: Duration = Duration::from_secs(5);
 const DOWN_PROBE_MAX: Duration = Duration::from_secs(60);
 
 /// calculates the capped exponential recovery delay.
-fn retry_backoff(consecutive_failures: u32) -> Duration {
-	let steps = consecutive_failures.saturating_sub(1).min(16);
+fn retry_backoff(failures: u32) -> Duration {
+	let steps = failures.saturating_sub(1).min(16);
 	Duration::from_secs(DOWN_PROBE_BASE.as_secs() << steps).min(DOWN_PROBE_MAX)
 }
 
@@ -82,224 +91,214 @@ fn jitter(delay: Duration) -> Duration {
 	delay.mul_f64(factor)
 }
 
-/// maximum delay before an upstream's first probe.
-const STARTUP_PROBE_SPREAD: Duration = Duration::from_secs(2);
-
-fn startup_delay(max: Duration) -> Duration {
-	max.mul_f64(rand::random::<f64>())
-}
-
-/// stop starting attempts after this many query timeouts have elapsed.
-const FAILOVER_BUDGET: u32 = 2;
-
-/// prevents connection churn between similarly fast upstreams.
-const LEADER_STICKY_FRACTION: f64 = 0.15;
-const LEADER_STICKY_FLOOR_MS: f64 = 5.0;
-
-/// minimum latency advantage required to replace the current leader.
-fn switch_margin(incumbent_ms: f64) -> f64 {
-	(incumbent_ms * LEADER_STICKY_FRACTION).max(LEADER_STICKY_FLOOR_MS)
-}
-
-fn ewma(samples: u64, prev_ms: f64, sample_ms: f64, alpha: f64) -> f64 {
-	if samples == 0 {
-		sample_ms
-	} else {
-		alpha * sample_ms + (1.0 - alpha) * prev_ms
-	}
-}
-
 // #endregion
 
 // #region upstream
 
+/// smoothed time to answer a query on an open connection.
+#[derive(Debug, Clone, Copy)]
+struct Latency {
+	mean_ms: f64,
+	samples: u32,
+}
+
+impl Latency {
+	/// starts an estimate from an answer that includes connection setup, to be replaced by the first
+	/// one that does not.
+	fn provisional(ms: f64) -> Self {
+		Self {
+			mean_ms: ms,
+			samples: 0,
+		}
+	}
+
+	/// averages the first samples equally, then favors recent ones.
+	fn with_sample(self, ms: f64) -> Self {
+		let samples = self.samples.saturating_add(1);
+		let weight = LATENCY_ALPHA.max(1.0 / f64::from(samples));
+		Self {
+			mean_ms: self.mean_ms + weight * (ms - self.mean_ms),
+			samples,
+		}
+	}
+}
+
 #[derive(Debug, Clone, Default)]
 struct Health {
-	/// smoothed probe latency used for routing.
-	probe_ewma_ms: f64,
-	probe_samples: u64,
-	/// nonzero means down; determines recovery probe backoff.
-	consecutive_failures: u32,
+	down: bool,
+	/// number of times it went down, identifying the current outage.
+	outages: u64,
+	latency: Option<Latency>,
+	/// when the latest response arrived on the current connection.
+	last_response: Option<Instant>,
 	/// live query counters; probes are excluded.
 	total_queries: u64,
 	total_failures: u64,
-	/// most recent live-query latency.
-	last_rtt_ms: Option<f64>,
 	last_error: Option<String>,
-	/// next scheduled probe; `None` means immediately due.
-	next_probe_at: Option<Instant>,
 }
 
 impl Health {
-	fn is_up(&self) -> bool {
-		self.consecutive_failures == 0
-	}
-
-	/// returns the comparable probe latency used for routing.
-	fn routing_latency_ms(&self) -> Option<f64> {
-		(self.probe_samples > 0).then_some(self.probe_ewma_ms)
-	}
-
-	fn mark_alive(&mut self) {
-		self.consecutive_failures = 0;
+	fn mark_up(&mut self) {
+		self.down = false;
 		self.last_error = None;
 	}
 
-	fn schedule_probe(&mut self, delay: Duration) {
-		self.next_probe_at = Some(Instant::now() + jitter(delay));
-	}
-
-	fn count_live_failure(&mut self, err: &UpstreamError) {
+	fn count_failure(&mut self, error: &UpstreamError) {
 		self.total_queries += 1;
 		self.total_failures += 1;
-		self.last_error = Some(err.to_string());
+		self.last_error = Some(error.to_string());
 	}
 }
 
-#[derive(Debug, Clone, Copy)]
-struct Rank {
-	up: bool,
-	latency_ms: Option<f64>,
-}
-
-impl Rank {
-	/// healthy before down; within each group, sampled before unsampled, then by latency.
-	fn sort_key(&self) -> (bool, bool, u64) {
-		let lat = self.latency_ms.unwrap_or(0.0).round() as u64;
-		(!self.up, self.latency_ms.is_none(), lat)
-	}
-
-	fn eligible_latency(&self) -> Option<f64> {
-		self.latency_ms.filter(|_| self.up)
-	}
-}
-
-/// incumbent's position if it trails the fastest healthy peer by at most the switch margin.
-fn held_position(ranked: &[(Rank, Arc<Upstream>)], incumbent: &Arc<Upstream>) -> Option<usize> {
-	let pos = ranked.iter().position(|(_, u)| Arc::ptr_eq(u, incumbent))?;
-	let inc = ranked[pos].0.eligible_latency()?;
-	let best = ranked[0].0.eligible_latency()?;
-	(pos != 0 && inc - best <= switch_margin(inc)).then_some(pos)
+fn key_for(name: &str, rtype: u16) -> Result<QueryKey> {
+	QueryKey::for_name(name, rtype).ok_or_else(|| UpstreamError::Proto("invalid name".into()))
 }
 
 /// a single upstream and its live health.
-pub struct Upstream {
-	/// parsed upstream spec.
-	pub spec: UpstreamSpec,
-	/// display name.
-	pub name: String,
+struct Upstream {
+	spec: UpstreamSpec,
+	name: Arc<str>,
 	transport: Box<dyn Transport>,
+	query_timeout: Duration,
 	health: Mutex<Health>,
-	/// wakes the probe loop to apply an earlier deadline.
-	probe_wake: Notify,
 }
 
 impl Upstream {
-	/// records a successful live query without changing probe-based routing data.
-	fn record_live_success(&self, rtt: Duration) {
+	fn standing(&self) -> Standing {
+		let h = self.health.lock();
+		Standing {
+			up: !h.down,
+			was_asked: h.total_queries > 0,
+			latency_ms: h.latency.map(|l| l.mean_ms),
+		}
+	}
+
+	fn record_answer(&self, elapsed: Duration) {
+		let ms = elapsed.min(PATIENCE).as_secs_f64() * 1000.0;
+		let now = Instant::now();
 		let mut h = self.health.lock();
 		h.total_queries += 1;
-		h.last_rtt_ms = Some(rtt.as_secs_f64() * 1000.0);
-		h.mark_alive();
-	}
-
-	/// records a successful probe and schedules the next one.
-	fn record_probe_success(&self, rtt: Duration, alpha: f64) {
-		let mut h = self.health.lock();
-		let ms = rtt.as_secs_f64() * 1000.0;
-		h.probe_ewma_ms = ewma(h.probe_samples, h.probe_ewma_ms, ms, alpha);
-		h.probe_samples += 1;
-		h.mark_alive();
-		h.schedule_probe(PROBE_WINDOW);
-	}
-
-	/// records reachability without updating latency.
-	fn record_probe_alive(&self, err: &UpstreamError) {
-		let mut h = self.health.lock();
-		h.mark_alive();
-		h.schedule_probe(PROBE_WINDOW);
-		h.last_error = Some(err.to_string());
-	}
-
-	/// marks the upstream down and advances its recovery probe on the first failure.
-	/// repeated live failures must not postpone recovery probes or increase backoff.
-	fn record_live_failure(&self, err: &UpstreamError) {
-		let went_down = {
-			let mut h = self.health.lock();
-			h.count_live_failure(err);
-			let went_down = h.is_up();
-			if went_down {
-				h.consecutive_failures = 1;
-				let recheck = Instant::now() + jitter(retry_backoff(1));
-				h.next_probe_at = h.next_probe_at.map(|at| at.min(recheck));
-			}
-			went_down
+		h.mark_up();
+		// connection setup says little about an upstream that is usually connected to already.
+		let asked_at = now - elapsed;
+		let was_connected = h
+			.last_response
+			.is_some_and(|at| asked_at.saturating_duration_since(at) < IDLE_TIMEOUT);
+		h.last_response = Some(now);
+		h.latency = match h.latency {
+			Some(latency) if was_connected => Some(latency.with_sample(ms)),
+			Some(latency) => Some(latency),
+			None => Some(Latency::provisional(ms)),
 		};
-		if went_down {
-			self.probe_wake.notify_one();
+	}
+
+	/// records a response that does not settle the query, which may be specific to the query.
+	fn record_bad_response(&self, error: &UpstreamError) {
+		let mut h = self.health.lock();
+		h.count_failure(error);
+		h.last_response = Some(Instant::now());
+	}
+
+	/// records that sending a query failed.
+	fn record_broken_connection(&self, error: &UpstreamError) {
+		self.health.lock().count_failure(error);
+		self.reset();
+	}
+
+	/// records that nothing came back for a query asked at `asked_at`. unless other queries got through
+	/// since, the connection may have been forgotten by the upstream, so the next one gets a new one.
+	fn record_silence(&self, asked_at: Instant) {
+		self.health.lock().count_failure(&UpstreamError::Timeout);
+		if !self.has_responded_since(asked_at) {
+			self.reset();
 		}
 	}
 
-	fn record_probe_failure(&self, err: &UpstreamError) {
-		let mut h = self.health.lock();
-		h.consecutive_failures += 1;
-		h.last_error = Some(err.to_string());
-		let backoff = retry_backoff(h.consecutive_failures);
-		h.schedule_probe(backoff);
+	fn has_responded_since(&self, time: Instant) -> bool {
+		self.health.lock().last_response.is_some_and(|at| at > time)
 	}
 
-	/// records a query-level failure without penalizing upstream health.
-	fn record_soft_failure(&self, err: &UpstreamError) {
-		self.health.lock().count_live_failure(err);
+	/// makes the next query open a new connection.
+	fn reset(&self) {
+		self.transport.reset();
+		self.health.lock().last_response = None;
 	}
 
-	/// schedules a new upstream's first probe with startup jitter.
-	fn schedule_initial_probe(&self) {
-		let mut h = self.health.lock();
-		if h.next_probe_at.is_none() {
-			h.next_probe_at = Some(Instant::now() + startup_delay(STARTUP_PROBE_SPREAD));
-		}
+	/// takes the upstream out of rotation until it answers, probing it in the meantime.
+	fn take_down(self: &Arc<Self>) {
+		let outage = {
+			let mut h = self.health.lock();
+			if h.down {
+				return;
+			}
+			h.down = true;
+			h.outages += 1;
+			h.outages
+		};
+		tokio::spawn(recover(Arc::downgrade(self), outage));
 	}
 
-	/// returns the remaining delay, or `None` when due.
-	fn probe_due_in(&self, now: Instant) -> Option<Duration> {
-		let at = self.health.lock().next_probe_at?;
-		(at > now).then(|| at - now)
+	/// sends a query that every working resolver answers.
+	async fn probe(&self) -> Result<()> {
+		let key = key_for("", TYPE_NS)?;
+		check_rcode(&self.ask(&key).await?)
 	}
 
-	fn rank(&self) -> Rank {
-		let h = self.health.lock();
-		Rank {
-			up: h.is_up(),
-			latency_ms: h.routing_latency_ms(),
-		}
+	async fn ask(&self, key: &QueryKey) -> Result<Vec<u8>> {
+		let exchange = async {
+			let response = self.transport.query(&key.to_query()).await?;
+			if Message::parse(&response).is_some_and(|m| m.rcode() == RCODE_FORMERR) {
+				// servers predating EDNS take it for a malformed query (RFC 6891 §7).
+				return self.transport.query(&key.to_query_without_edns()).await;
+			}
+			Ok(response)
+		};
+		tokio::time::timeout(self.query_timeout, exchange)
+			.await
+			.unwrap_or(Err(UpstreamError::Timeout))
 	}
 
-	#[cfg(test)]
-	pub(crate) fn set_routing_latency_for_test(&self, ms: f64) {
-		let mut h = self.health.lock();
-		h.probe_ewma_ms = ms;
-		h.probe_samples = h.probe_samples.max(1);
-		h.consecutive_failures = 0;
-	}
-	#[cfg(test)]
-	pub(crate) fn set_recent_failure_for_test(&self) {
-		self.health.lock().consecutive_failures = 1;
-	}
-
-	/// returns a snapshot of the upstream's health.
-	pub fn stat(&self) -> UpstreamStat {
+	fn stat(&self) -> UpstreamStat {
 		let h = self.health.lock();
 		UpstreamStat {
 			kind: self.spec.kind,
 			spec: self.spec.display.clone(),
-			name: self.name.clone(),
-			up: h.is_up(),
-			avg_rtt_ms: h.routing_latency_ms(),
-			last_rtt_ms: h.last_rtt_ms,
+			name: self.name.to_string(),
+			up: !h.down,
+			avg_rtt_ms: h.latency.map(|l| l.mean_ms),
 			total_queries: h.total_queries,
 			total_failures: h.total_failures,
 			last_error: h.last_error.clone(),
+		}
+	}
+}
+
+/// probes a down upstream with increasing delays, until `outage` is over or its pool is gone.
+async fn recover(upstream: Weak<Upstream>, outage: u64) {
+	for failures in 1.. {
+		tokio::time::sleep(jitter(retry_backoff(failures))).await;
+		let Some(upstream) = upstream.upgrade() else {
+			return;
+		};
+		// a live answer may have ended this outage, and a later one has its own task.
+		let is_over = |h: &Health| !h.down || h.outages != outage;
+		if is_over(&upstream.health.lock()) {
+			return;
+		}
+		let result = upstream.probe().await;
+		if result.is_err() {
+			upstream.reset();
+		}
+		let mut h = upstream.health.lock();
+		if is_over(&h) {
+			return;
+		}
+		match result {
+			Ok(()) => {
+				h.mark_up();
+				return;
+			}
+			Err(e) => h.last_error = Some(e.to_string()),
 		}
 	}
 }
@@ -315,10 +314,8 @@ pub struct UpstreamStat {
 	pub name: String,
 	/// whether the upstream is considered healthy.
 	pub up: bool,
-	/// smoothed probe latency in milliseconds; `None` until probed.
+	/// smoothed time to answer live queries in milliseconds; `None` until it answered one.
 	pub avg_rtt_ms: Option<f64>,
-	/// latency of the latest live query in milliseconds.
-	pub last_rtt_ms: Option<f64>,
 	/// live queries sent, excluding probes.
 	pub total_queries: u64,
 	/// live queries that failed.
@@ -334,384 +331,286 @@ pub struct UpstreamStat {
 /// an upstream's answer to a query.
 #[derive(Debug, Clone)]
 pub struct Resolved {
-	/// the response, carrying the query's transaction id.
-	pub message: Message,
+	/// the [normalized](bulwark_wire::response::normalize) response.
+	pub response: Arc<[u8]>,
 	/// display name of the answering upstream.
-	pub upstream: String,
+	pub upstream: Arc<str>,
 	/// round-trip time in milliseconds.
 	pub rtt_ms: f64,
 }
 
 type ResolveFuture = Shared<BoxFuture<'static, SharedResult<Resolved>>>;
+
+/// an in-flight query that others may join, until dropped.
 struct InflightGuard<'a> {
 	map: &'a Mutex<HashMap<QueryKey, ResolveFuture>>,
-	key: QueryKey,
+	key: &'a QueryKey,
 }
 
 impl Drop for InflightGuard<'_> {
 	fn drop(&mut self) {
-		self.map.lock().remove(&self.key);
+		self.map.lock().remove(self.key);
 	}
 }
 
-/// ranked set of upstreams with failover and request coalescing.
+/// set of upstreams with failover and request coalescing.
 pub struct UpstreamPool {
 	upstreams: Vec<Arc<Upstream>>,
 	inflight: Mutex<HashMap<QueryKey, ResolveFuture>>,
-	current_leader: Mutex<Option<Arc<Upstream>>>,
-	settings: PoolSettings,
+	selector: Mutex<Selector>,
 	bootstrap: SharedBootstrap,
-	probe_tasks: Vec<tokio::task::JoinHandle<()>>,
-}
-
-impl Drop for UpstreamPool {
-	fn drop(&mut self) {
-		for task in &self.probe_tasks {
-			task.abort();
-		}
-	}
+	/// how long after a query arrives further upstreams may be asked.
+	failover_period: Duration,
 }
 
 impl UpstreamPool {
-	/// builds a pool without probing it; see [`start_probing`](Self::start_probing).
+	/// builds a pool, connecting to nothing yet.
 	///
 	/// # Errors
 	///
-	/// returns an error if a spec is invalid or a plain-DNS hostname does not resolve.
-	pub async fn build(entries: &[PoolEntry], settings: PoolSettings) -> Result<Self> {
-		let bootstrap: SharedBootstrap = Arc::new(Bootstrap::new(settings.bootstrap.clone()));
+	/// returns an error if a spec is invalid.
+	pub fn build(entries: &[PoolEntry], settings: PoolSettings) -> Result<Self> {
+		let bootstrap: SharedBootstrap = Arc::new(Bootstrap::new(settings.bootstrap));
 		let mut upstreams = Vec::new();
 		for entry in entries {
 			let spec = UpstreamSpec::parse(&entry.spec)?;
-			let transport = make_transport(&spec, bootstrap.clone()).await?;
-			let name = entry.name.clone().unwrap_or_else(|| spec.display.clone());
+			let name = entry.name.as_deref().unwrap_or(&spec.display);
 			upstreams.push(Arc::new(Upstream {
+				name: name.into(),
+				transport: make_transport(&spec, bootstrap.clone())?,
 				spec,
-				name,
-				transport,
+				query_timeout: settings.query_timeout,
 				health: Mutex::new(Health::default()),
-				probe_wake: Notify::new(),
 			}));
 		}
 		Ok(Self {
 			upstreams,
 			inflight: Mutex::new(HashMap::new()),
-			current_leader: Mutex::new(None),
-			settings,
+			selector: Mutex::new(Selector::default()),
 			bootstrap,
-			probe_tasks: Vec::new(),
+			failover_period: settings.query_timeout * FAILOVER_BUDGET,
 		})
 	}
 
-	/// whether no upstreams are configured.
-	pub fn is_empty(&self) -> bool {
-		self.upstreams.is_empty()
-	}
-
-	/// the upstreams in configuration order.
-	pub fn upstreams(&self) -> &[Arc<Upstream>] {
-		&self.upstreams
-	}
-
-	/// returns a snapshot of every upstream's health.
+	/// returns a snapshot of every upstream's health, in configuration order.
 	pub fn stats(&self) -> Vec<UpstreamStat> {
 		self.upstreams.iter().map(|u| u.stat()).collect()
 	}
 
-	/// the resolver used for encrypted upstreams' hostnames.
+	/// the resolver used for upstream hostnames.
 	pub fn bootstrap(&self) -> &SharedBootstrap {
 		&self.bootstrap
 	}
 
-	/// ranks upstreams, retaining the leader within the switch margin.
-	fn ranked(&self) -> Vec<(Rank, Arc<Upstream>)> {
-		let mut v: Vec<(Rank, Arc<Upstream>)> = self
-			.upstreams
-			.iter()
-			.map(|u| (u.rank(), u.clone()))
-			.collect();
-		v.sort_by_key(|(r, _)| r.sort_key());
-
-		let mut leader = self.current_leader.lock();
-		if let Some(pos) = leader.as_ref().and_then(|cur| held_position(&v, cur)) {
-			let held = v.remove(pos);
-			v.insert(0, held);
-		}
-		*leader = v.first().map(|(_, u)| u.clone());
-		v
-	}
-
-	#[cfg(test)]
-	pub(crate) fn ordered(&self) -> Vec<Arc<Upstream>> {
-		self.ranked().into_iter().map(|(_, u)| u).collect()
-	}
-
-	/// healthy upstreams in rank order, or just the highest-ranked if all are down.
-	fn failover_order(&self) -> Vec<Arc<Upstream>> {
-		let ranked = self.ranked();
-		let healthy = ranked.iter().filter(|(r, _)| r.up).count();
-		ranked
+	/// the upstreams to ask for one query, in order.
+	fn next_order(&self) -> Vec<Arc<Upstream>> {
+		let standings: Vec<Standing> = self.upstreams.iter().map(|u| u.standing()).collect();
+		let order = self.selector.lock().next_order(&standings);
+		order
 			.into_iter()
-			.take(healthy.max(1))
-			.map(|(_, u)| u)
+			.map(|i| self.upstreams[i].clone())
 			.collect()
 	}
 
-	/// resolves a query through the best healthy upstream, failing over in rank order and joining
-	/// any identical query already in flight.
+	/// resolves a query through the preferred upstream, failing over to others in rank order and
+	/// joining any identical query already in flight.
 	///
 	/// # Errors
 	///
-	/// returns an error if the query has no question, the pool is empty, or every attempt fails.
-	pub async fn resolve(&self, query: &Message) -> Result<Resolved> {
-		if self.upstreams.is_empty() {
-			return Err(UpstreamError::NoUpstreams);
-		}
-		let key = match QueryKey::from_message(query) {
-			Some(k) => k,
-			None => return Err(UpstreamError::Proto("query has no question".into())),
-		};
-		let (fut, _guard) = {
-			let map = self.inflight.lock();
-			if let Some(existing) = map.get(&key) {
+	/// returns an error if the pool is empty or every attempt fails.
+	pub async fn resolve(&self, key: &QueryKey) -> Result<Resolved> {
+		let (flight, _guard) = {
+			let mut inflight = self.inflight.lock();
+			if let Some(existing) = inflight.get(key) {
 				(existing.clone(), None)
 			} else {
-				drop(map);
-				let order = self.failover_order();
-				let timeout = self.settings.query_timeout;
-				let q = normalize_upstream_edns(query.clone());
-				let fut: ResolveFuture = async move { resolve_sequential(order, q, timeout).await }
+				let deadline = Instant::now() + self.failover_period;
+				let flight = resolve_staggered(self.next_order(), key.clone(), deadline)
 					.boxed()
 					.shared();
-				let mut map = self.inflight.lock();
-				if let Some(existing) = map.get(&key) {
-					(existing.clone(), None)
-				} else {
-					map.insert(key.clone(), fut.clone());
-					let guard = InflightGuard {
-						map: &self.inflight,
-						key: key.clone(),
-					};
-					(fut, Some(guard))
-				}
+				inflight.insert(key.clone(), flight.clone());
+				let guard = InflightGuard {
+					map: &self.inflight,
+					key,
+				};
+				(flight, Some(guard))
 			}
 		};
-
-		let result = fut.await;
-
-		match result {
-			Ok(mut resolved) => {
-				resolved.message.metadata.id = query.metadata.id;
-				Ok(resolved)
-			}
-			Err(arc) => Err((*arc).clone()),
-		}
-	}
-	#[cfg(test)]
-	pub(crate) async fn probe_all(&self) {
-		let query = probe_query();
-		for up in &self.upstreams {
-			probe_once(
-				up,
-				&query,
-				self.settings.query_timeout,
-				self.settings.ewma_alpha,
-			)
-			.await;
-		}
-	}
-
-	/// starts background health probes, which stop when the pool is dropped.
-	pub fn start_probing(&mut self) {
-		for up in &self.upstreams {
-			up.schedule_initial_probe();
-			let task = probe_loop(
-				up.clone(),
-				self.settings.query_timeout,
-				self.settings.ewma_alpha,
-			);
-			self.probe_tasks.push(tokio::spawn(task));
-		}
+		flight.await.map_err(|e| (*e).clone())
 	}
 
 	/// copies health from the upstreams in `old` that share an endpoint with this pool's.
 	pub fn adopt_health_from(&self, old: &UpstreamPool) {
-		let prior: HashMap<String, &Arc<Upstream>> = old
-			.upstreams
-			.iter()
-			.map(|u| (u.spec.identity(), u))
-			.collect();
 		for up in &self.upstreams {
-			if let Some(old_up) = prior.get(&up.spec.identity()) {
-				let carried = old_up.health.lock().clone();
-				*up.health.lock() = carried;
+			let identity = up.spec.identity();
+			let Some(prior) = old.upstreams.iter().find(|u| u.spec.identity() == identity) else {
+				continue;
+			};
+			let health = Health {
+				last_response: None, // connections are not carried over.
+				..prior.health.lock().clone()
+			};
+			let outage = health.down.then_some(health.outages);
+			*up.health.lock() = health;
+			if let Some(outage) = outage {
+				tokio::spawn(recover(Arc::downgrade(up), outage));
 			}
 		}
 	}
-}
-
-// #endregion
-
-// #region probing
-
-async fn probe_loop(up: Arc<Upstream>, timeout: Duration, alpha: f64) {
-	let query = probe_query();
-	loop {
-		match up.probe_due_in(Instant::now()) {
-			Some(remaining) => {
-				tokio::select! {
-					_ = tokio::time::sleep(remaining) => {}
-					_ = up.probe_wake.notified() => {}
-				}
-			}
-			None => probe_once(&up, &query, timeout, alpha).await,
-		}
-	}
-}
-async fn timed_query(
-	transport: &dyn Transport,
-	query: &Message,
-	timeout: Duration,
-) -> Result<(Message, Duration)> {
-	let start = Instant::now();
-	let resp = tokio::time::timeout(timeout, transport.query(query))
-		.await
-		.map_err(|_| UpstreamError::Timeout)??;
-	Ok((resp, start.elapsed()))
-}
-async fn probe_shot(up: &Upstream, query: &Message, timeout: Duration) -> Result<Duration> {
-	let (resp, rtt) = timed_query(&*up.transport, query, timeout).await?;
-	if answered(&resp) {
-		Ok(rtt)
-	} else {
-		Err(rcode_err(&resp))
-	}
-}
-/// uses the first shot for liveness and the second for latency.
-async fn probe_once(up: &Upstream, query: &Message, timeout: Duration, alpha: f64) {
-	if let Err(e) = probe_shot(up, query, timeout).await {
-		up.record_probe_failure(&e);
-		return;
-	}
-	match probe_shot(up, query, timeout).await {
-		Ok(warm) => up.record_probe_success(warm, alpha),
-		Err(e) => up.record_probe_alive(&e),
-	}
-}
-fn answered(resp: &Message) -> bool {
-	!matches!(
-		resp.metadata.response_code,
-		ResponseCode::Refused
-			| ResponseCode::NotImp
-			| ResponseCode::ServFail
-			| ResponseCode::FormErr
-	)
-}
-fn rcode_err(resp: &Message) -> UpstreamError {
-	UpstreamError::Rcode(format!("{:?}", resp.metadata.response_code))
 }
 
 // #endregion
 
 // #region resolution
 
-/// each attempt gets a full timeout and may overrun the failover budget by that much.
-/// only transport failures mark an upstream down here; error rcodes may be query-specific.
-async fn resolve_sequential(
+/// fails unless the response settles the query, even if by denying that the name exists.
+fn check_rcode(response: &[u8]) -> Result<()> {
+	let rcode = Message::parse(response).map(|m| m.rcode());
+	let name = match rcode {
+		None => return Err(UpstreamError::Proto("malformed response".into())),
+		Some(RCODE_REFUSED) => "REFUSED",
+		Some(RCODE_NOTIMP) => "NOTIMP",
+		Some(RCODE_SERVFAIL) => "SERVFAIL",
+		Some(RCODE_FORMERR) => "FORMERR",
+		Some(_) => return Ok(()),
+	};
+	Err(UpstreamError::Rcode(name.into()))
+}
+
+/// how an [`Attempt`] is going.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Progress {
+	/// waiting for a response.
+	Pending,
+	/// nothing came back in time.
+	TimedOut,
+	/// over, with a response or an error.
+	Finished,
+}
+
+/// an upstream asked for the current query.
+struct Attempt {
+	upstream: Arc<Upstream>,
+	started: Instant,
+	progress: Progress,
+}
+
+/// asks upstreams in order, moving on when one fails and also asking the next one when the latest
+/// stays silent for [`PATIENCE`]. earlier attempts may still answer in the meantime.
+///
+/// some names make every resolver hang or fail, so silence only takes an upstream out of rotation if
+/// one that was asked later has an answer.
+///
+/// no upstream is asked after `deadline`, since the client has likely given up by then.
+async fn resolve_staggered(
 	order: Vec<Arc<Upstream>>,
-	query: Message,
-	timeout: Duration,
+	key: QueryKey,
+	deadline: Instant,
 ) -> SharedResult<Resolved> {
-	let started = Instant::now();
-	let mut last = UpstreamError::NoUpstreams;
-	let mut fallback: Option<Resolved> = None;
-	for up in order {
-		if started.elapsed() >= timeout * FAILOVER_BUDGET {
-			break;
+	let mut candidates = order.into_iter();
+	let mut attempts: Vec<Attempt> = Vec::new();
+	let mut pending = FuturesUnordered::new();
+	let mut last_error = UpstreamError::NoUpstreams;
+	let mut error_response = None;
+	loop {
+		let since_latest = attempts
+			.iter()
+			.filter(|a| a.progress == Progress::Pending)
+			.map(|a| a.started.elapsed())
+			.min();
+		let patience_left = since_latest.map_or(Duration::ZERO, |e| PATIENCE.saturating_sub(e));
+		let has_next = !candidates.as_slice().is_empty() && Instant::now() < deadline;
+		if has_next && patience_left.is_zero() {
+			if let Some(upstream) = candidates.next() {
+				let index = attempts.len();
+				let (up, key) = (upstream.clone(), &key);
+				pending.push(async move { (index, up.ask(key).await) });
+				attempts.push(Attempt {
+					upstream,
+					started: Instant::now(),
+					progress: Progress::Pending,
+				});
+			}
+			continue;
 		}
-		match timed_query(&*up.transport, &query, timeout).await {
-			Ok((resp, rtt)) => {
-				let rtt_ms = rtt.as_secs_f64() * 1000.0;
-				if answered(&resp) {
-					up.record_live_success(rtt);
-					return Ok(Resolved {
-						message: resp,
-						upstream: up.name.clone(),
-						rtt_ms,
-					});
-				}
-				let err = rcode_err(&resp);
-				up.record_soft_failure(&err);
-				if fallback.is_none() {
-					fallback = Some(Resolved {
-						message: resp,
-						upstream: up.name.clone(),
-						rtt_ms,
-					});
-				}
-				last = err;
+
+		let (index, result) = tokio::select! {
+			Some(finished) = pending.next() => finished,
+			() = tokio::time::sleep(patience_left), if has_next => continue,
+			else => break,
+		};
+		let attempt = &mut attempts[index];
+		attempt.progress = Progress::Finished;
+		let elapsed = attempt.started.elapsed();
+		let up = attempt.upstream.clone();
+		let response = match result {
+			Ok(response) => response,
+			Err(UpstreamError::Timeout) => {
+				attempt.progress = Progress::TimedOut;
+				up.record_silence(attempt.started);
+				last_error = UpstreamError::Timeout;
+				continue;
 			}
 			Err(e) => {
-				up.record_live_failure(&e);
-				last = e;
+				up.record_broken_connection(&e);
+				up.take_down();
+				last_error = e;
+				continue;
+			}
+		};
+		let Some(response) = normalize(&response, &key) else {
+			last_error = UpstreamError::Proto("malformed response".into());
+			up.record_bad_response(&last_error);
+			continue;
+		};
+		let resolved = Resolved {
+			upstream: up.name.clone(),
+			rtt_ms: elapsed.as_secs_f64() * 1000.0,
+			response: response.into(),
+		};
+		if let Err(e) = check_rcode(&resolved.response) {
+			up.record_bad_response(&e);
+			error_response.get_or_insert(resolved);
+			last_error = e;
+			continue;
+		}
+		up.record_answer(elapsed);
+		for earlier in &attempts[..index] {
+			match earlier.progress {
+				Progress::Pending if earlier.started.elapsed() >= PATIENCE => {
+					earlier.upstream.record_silence(earlier.started);
+				}
+				Progress::TimedOut => {}
+				Progress::Pending | Progress::Finished => continue,
+			}
+			// an upstream that answers other queries in the meantime is only stuck on this one.
+			if !earlier.upstream.has_responded_since(earlier.started) {
+				earlier.upstream.take_down();
 			}
 		}
-	}
-	if let Some(resolved) = fallback {
 		return Ok(resolved);
 	}
-	Err(Arc::new(UpstreamError::AllFailed(Box::new(last))))
+	error_response.ok_or_else(|| Arc::new(UpstreamError::AllFailed(Box::new(last_error))))
 }
 
 // #endregion
 
 // #region transports
 
-pub(crate) async fn make_transport(
-	spec: &UpstreamSpec,
-	bootstrap: SharedBootstrap,
-) -> Result<Box<dyn Transport>> {
-	match spec.kind {
-		TransportKind::Udp => Ok(Box::new(UdpTransport::new(
-			plain_addr(spec, &bootstrap).await?,
-		))),
-		TransportKind::Tcp => Ok(Box::new(TcpTransport::new(
-			plain_addr(spec, &bootstrap).await?,
-		))),
-		TransportKind::Tls => Ok(Box::new(DotTransport::new(spec.clone(), bootstrap)?)),
-		TransportKind::Https => Ok(Box::new(DohTransport::new(spec.clone(), bootstrap))),
-		TransportKind::Quic => Ok(Box::new(DoqTransport::new(spec.clone(), bootstrap))),
-	}
-}
-async fn plain_addr(spec: &UpstreamSpec, bootstrap: &Bootstrap) -> Result<SocketAddr> {
-	match &spec.host {
-		Host::Ip(ip) => Ok(SocketAddr::new(*ip, spec.port)),
-		Host::Name(name) => {
-			let ips = bootstrap.resolve(name).await?;
-			let ip = ips
-				.into_iter()
-				.next()
-				.ok_or_else(|| UpstreamError::Bootstrap(name.clone()))?;
-			Ok(SocketAddr::new(ip, spec.port))
+fn make_transport(spec: &UpstreamSpec, bootstrap: SharedBootstrap) -> Result<Box<dyn Transport>> {
+	Ok(match spec.kind {
+		TransportKind::Udp => Box::new(UdpTransport::new(spec.clone(), bootstrap)),
+		TransportKind::Tcp => Box::new(PerQuery::new(spec.clone(), TcpDialer, bootstrap)),
+		TransportKind::Tls => {
+			let dialer = TlsDialer::new(spec)?;
+			Box::new(Persistent::new(spec.clone(), dialer, bootstrap))
 		}
-	}
-}
-
-// #endregion
-
-// #region queries
-
-fn recursive_query(name: Name, rtype: RecordType) -> Message {
-	let mut msg = Message::new(rand::random(), MessageType::Query, OpCode::Query);
-	msg.metadata.recursion_desired = true;
-	let mut q = Query::query(name, rtype);
-	q.set_query_class(DNSClass::IN);
-	msg.queries.push(q);
-	msg
-}
-
-fn probe_query() -> Message {
-	recursive_query(Name::root(), RecordType::NS)
+		TransportKind::Https => Box::new(DohTransport::new(spec, bootstrap)),
+		TransportKind::Quic => {
+			let dialer = QuicDialer::new(spec)?;
+			Box::new(Persistent::new(spec.clone(), dialer, bootstrap))
+		}
+	})
 }
 
 /// times one query through a throwaway connection to `spec_str`.
@@ -724,32 +623,27 @@ pub async fn test_spec(
 	bootstrap: SharedBootstrap,
 	timeout: Duration,
 ) -> Result<Duration> {
-	let spec = UpstreamSpec::parse(spec_str)?;
-	let transport = make_transport(&spec, bootstrap).await?;
-	let name = Name::from_str("example.com.").map_err(|e| UpstreamError::Proto(e.to_string()))?;
-	let msg = recursive_query(name, RecordType::A);
-
-	let (_, rtt) = timed_query(&*transport, &msg, timeout).await?;
-	Ok(rtt)
+	let transport = make_transport(&UpstreamSpec::parse(spec_str)?, bootstrap)?;
+	let query = key_for("example.com", TYPE_A)?.to_query();
+	let start = Instant::now();
+	tokio::time::timeout(timeout, transport.query(&query))
+		.await
+		.unwrap_or(Err(UpstreamError::Timeout))?;
+	Ok(start.elapsed())
 }
 
 // #endregion
 
 #[cfg(test)]
-mod backoff_tests {
+mod unit_tests {
 	use super::*;
 
 	#[test]
 	fn retry_backoff_doubles_then_caps() {
 		assert_eq!(retry_backoff(1), DOWN_PROBE_BASE);
 		assert_eq!(retry_backoff(2), DOWN_PROBE_BASE * 2);
-		assert_eq!(retry_backoff(3), DOWN_PROBE_BASE * 4);
 		assert_eq!(retry_backoff(100), DOWN_PROBE_MAX);
-		assert!(retry_backoff(u32::MAX) <= DOWN_PROBE_MAX);
-	}
-
-	fn max_jittered(delay: Duration) -> Duration {
-		delay.mul_f64(1.0 + JITTER)
+		assert_eq!(retry_backoff(u32::MAX), DOWN_PROBE_MAX);
 	}
 
 	#[test]
@@ -757,65 +651,20 @@ mod backoff_tests {
 		let base = Duration::from_secs(100);
 		for _ in 0..1000 {
 			let j = jitter(base);
-			assert!(
-				j >= base.mul_f64(1.0 - JITTER) && j <= max_jittered(base),
-				"{j:?}"
-			);
+			assert!(j >= base.mul_f64(1.0 - JITTER) && j <= base.mul_f64(1.0 + JITTER));
 		}
 	}
 
 	#[test]
-	fn recovery_is_always_more_eager_than_resampling() {
+	fn first_warm_sample_replaces_a_provisional_latency() {
+		let latency = Latency::provisional(200.0).with_sample(10.0);
+		assert_eq!(latency.mean_ms, 10.0);
+		assert_eq!(latency.with_sample(20.0).mean_ms, 15.0);
+		let settled = (0..500).fold(latency, |l, _| l.with_sample(10.0));
+		let bumped = settled.with_sample(110.0).mean_ms;
 		assert!(
-			DOWN_PROBE_MAX < PROBE_WINDOW,
-			"a down upstream must be retried sooner than a healthy one is resampled"
+			(bumped - 15.0).abs() < 0.1,
+			"one outlier moves it by 5%: {bumped}"
 		);
-	}
-
-	#[tokio::test]
-	async fn live_failure_pulls_recovery_probe_forward() {
-		let entry = PoolEntry {
-			spec: "udp://127.0.0.1:1".into(),
-			name: None,
-		};
-		let pool = UpstreamPool::build(&[entry], PoolSettings::default())
-			.await
-			.unwrap();
-		let up = &pool.upstreams()[0];
-		up.record_probe_success(Duration::from_millis(10), 0.2);
-		assert!(up.probe_due_in(Instant::now()).unwrap() > DOWN_PROBE_MAX);
-
-		up.record_live_failure(&UpstreamError::Timeout);
-
-		let due = up.probe_due_in(Instant::now()).unwrap();
-		assert!(due <= max_jittered(DOWN_PROBE_BASE));
-		tokio::time::timeout(Duration::from_millis(100), up.probe_wake.notified())
-			.await
-			.expect("a sleeping probe loop is woken to reschedule");
-
-		up.record_live_failure(&UpstreamError::Timeout);
-
-		assert!(
-			up.probe_due_in(Instant::now()).unwrap() <= due,
-			"further live failures never defer the recovery probe"
-		);
-		assert!(
-			tokio::time::timeout(Duration::from_millis(50), up.probe_wake.notified())
-				.await
-				.is_err(),
-			"and don't wake the probe loop"
-		);
-	}
-
-	#[test]
-	fn routing_latency_is_probe_only() {
-		let h = Health {
-			probe_ewma_ms: 19.0,
-			probe_samples: 1,
-			last_rtt_ms: Some(120.0),
-			..Health::default()
-		};
-		assert_eq!(h.routing_latency_ms(), Some(19.0));
-		assert_eq!(Health::default().routing_latency_ms(), None);
 	}
 }

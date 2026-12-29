@@ -7,22 +7,19 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+bulwark-wire.workspace = true
 bulwark-filter.workspace = true
 bulwark-upstream.workspace = true
 bulwark-config.workspace = true
 hickory-proto.workspace = true
 tokio.workspace = true
-futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
 arc-swap.workspace = true
-ahash.workspace = true
 ipnet.workspace = true
 lru.workspace = true
-rand.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full", "test-util"] }

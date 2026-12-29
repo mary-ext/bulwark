@@ -70,6 +70,13 @@ fn norm_domain(d: &str) -> String {
 	d.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// normalizes the target of a rewrite, which may be internationalized.
+fn norm_target(d: &str) -> Result<String, ParseError> {
+	let domain = norm_domain(d);
+	idna::domain_to_ascii(&domain)
+		.map_err(|_| ParseError::Invalid(format!("bad domain in dnsrewrite: {domain}")))
+}
+
 /// canonicalizes bare or bracketed IP literals.
 fn ip_literal(s: &str) -> Option<String> {
 	let bare = s
@@ -492,9 +499,9 @@ fn parse_dnsrewrite(value: &str) -> Result<RewriteData, ParseError> {
 					.map_err(|_| ParseError::Invalid(format!("bad AAAA in dnsrewrite: {data}")))?;
 				return Ok(RewriteData::Aaaa(ip));
 			}
-			"CNAME" => return Ok(RewriteData::Cname(norm_domain(data))),
+			"CNAME" => return Ok(RewriteData::Cname(norm_target(data)?)),
 			"TXT" => return Ok(RewriteData::Txt(data.trim_matches('"').to_string())),
-			"PTR" => return Ok(RewriteData::Ptr(norm_domain(data))),
+			"PTR" => return Ok(RewriteData::Ptr(norm_target(data)?)),
 			"MX" => {
 				let mut it = data.split_whitespace();
 				let preference: u16 = it
@@ -506,14 +513,14 @@ fn parse_dnsrewrite(value: &str) -> Result<RewriteData, ParseError> {
 					.ok_or_else(|| ParseError::Invalid(format!("bad MX in dnsrewrite: {data}")))?;
 				return Ok(RewriteData::Mx {
 					preference,
-					exchange: norm_domain(exchange),
+					exchange: norm_target(exchange)?,
 				});
 			}
 			_ => {}
 		}
 	}
 	if v.contains('.') && !v.contains(';') {
-		return Ok(RewriteData::Cname(norm_domain(v)));
+		return Ok(RewriteData::Cname(norm_target(v)?));
 	}
 	Err(ParseError::Invalid(format!(
 		"unsupported dnsrewrite: {value}"

@@ -227,7 +227,7 @@ impl LogEntryView {
 			list_name: names.list,
 			allowlisted: e.allowlisted,
 			rcode: e.rcode.into_owned(),
-			answers: e.answers.to_vec(),
+			answers: e.answers,
 			elapsed_ms: e.elapsed_ms,
 		}
 	}
@@ -281,7 +281,7 @@ pub struct UpstreamStatDto {
 	pub name: String,
 	/// whether the upstream is considered healthy.
 	pub up: bool,
-	/// smoothed probe latency in milliseconds; `null` until probed.
+	/// smoothed time to answer live queries in milliseconds; `null` until it answered one.
 	pub avg_rtt_ms: Option<f64>,
 	/// live queries sent, excluding probes.
 	pub total_queries: u64,

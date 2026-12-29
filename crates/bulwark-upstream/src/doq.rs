@@ -1,139 +1,104 @@
 //! DNS-over-QUIC (RFC 9250).
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use futures::future::BoxFuture;
-use futures::FutureExt;
-use hickory_proto::op::Message;
+use bulwark_wire::response::answers;
 use quinn::crypto::rustls::QuicClientConfig;
-use quinn::{ClientConfig, Connection, Endpoint, IdleTimeout, TransportConfig};
-use tokio::sync::{Mutex, OnceCell};
+use quinn::{ClientConfig, Endpoint, IdleTimeout, TransportConfig, VarInt};
 
-use crate::bootstrap::SharedBootstrap;
+use crate::connection::{local_for, Connection, Dial};
 use crate::error::{Result, UpstreamError};
 use crate::spec::UpstreamSpec;
+use crate::stream::frame;
 use crate::tlsconf::doq_config;
-use crate::transport::{decode, encode, matches_query, Transport, UPSTREAM_IDLE_TIMEOUT};
+use crate::transport::IDLE_TIMEOUT;
 
-/// DNS-over-QUIC transport sharing one connection between queries.
-pub struct DoqTransport {
-	spec: UpstreamSpec,
-	bootstrap: SharedBootstrap,
-	endpoint: OnceCell<Endpoint>,
-	conn: Mutex<Option<Connection>>,
-	desc: String,
-}
+/// longest response, including its length prefix.
+const MAX_RESPONSE: usize = 2 + u16::MAX as usize;
+
+/// unread data that a server may send, per response and in total.
+const STREAM_WINDOW: VarInt = VarInt::from_u32(64 * 1024);
+const CONNECTION_WINDOW: VarInt = VarInt::from_u32(1024 * 1024);
 
 fn quic(e: impl std::fmt::Display) -> UpstreamError {
 	UpstreamError::Quic(e.to_string())
 }
 
-impl DoqTransport {
-	/// creates a transport that connects on first use.
-	pub fn new(spec: UpstreamSpec, bootstrap: SharedBootstrap) -> Self {
-		Self {
-			desc: format!("quic://{}", spec.server_name()),
-			spec,
-			bootstrap,
-			endpoint: OnceCell::new(),
-			conn: Mutex::new(None),
-		}
-	}
+/// a QUIC connection, carrying each query on its own stream.
+pub(crate) struct QuicConnection(quinn::Connection);
 
-	async fn endpoint(&self) -> Result<&Endpoint> {
-		self.endpoint
-			.get_or_try_init(|| async {
-				let bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-				let mut endpoint = Endpoint::client(bind).map_err(quic)?;
-				let crypto = QuicClientConfig::try_from((*doq_config()).clone())
-					.map_err(|e| UpstreamError::Tls(e.to_string()))?;
-				let mut client_config = ClientConfig::new(Arc::new(crypto));
-				let mut transport = TransportConfig::default();
-				transport.max_idle_timeout(Some(
-					IdleTimeout::try_from(UPSTREAM_IDLE_TIMEOUT)
-						.expect("idle timeout fits in a QUIC varint"),
-				));
-				client_config.transport_config(Arc::new(transport));
-				endpoint.set_default_client_config(client_config);
-				Ok(endpoint)
-			})
-			.await
-	}
+impl Connection for QuicConnection {
+	async fn exchange(&self, query: &[u8]) -> Result<Vec<u8>> {
+		// the transaction id must be zero, as streams already pair queries with responses.
+		let mut query = query.to_vec();
+		query[..2].fill(0);
 
-	/// get a live connection, dialing if necessary.
-	async fn connection(&self) -> Result<Connection> {
-		let mut guard = self.conn.lock().await;
-		if let Some(conn) = guard.as_ref() {
-			if conn.close_reason().is_none() {
-				return Ok(conn.clone());
-			}
-		}
-		let endpoint = self.endpoint().await?;
-		let ips = self.bootstrap.resolve(&self.spec.host.to_string()).await?;
-		let server_name = self.spec.server_name();
-		let mut last = UpstreamError::Bootstrap(self.spec.host.to_string());
-		for ip in ips {
-			let addr = SocketAddr::new(ip, self.spec.port);
-			match endpoint.connect(addr, &server_name) {
-				Ok(connecting) => match connecting.await {
-					Ok(conn) => {
-						*guard = Some(conn.clone());
-						return Ok(conn);
-					}
-					Err(e) => last = quic(e),
-				},
-				Err(e) => last = quic(e),
-			}
-		}
-		Err(last)
-	}
-
-	async fn query_inner(&self, query: &Message) -> Result<Message> {
-		let original_id = query.metadata.id;
-		let mut body = encode(query)?;
-		let len = u16::try_from(body.len())
-			.map_err(|_| UpstreamError::Proto("message too large".into()))?;
-		body[..2].copy_from_slice(&[0, 0]);
-
-		let conn = self.connection().await?;
-		let (mut send, mut recv) = conn.open_bi().await.map_err(quic)?;
-
-		send.write_all(&len.to_be_bytes()).await.map_err(quic)?;
-		send.write_all(&body).await.map_err(quic)?;
+		let (mut send, mut recv) = self.0.open_bi().await.map_err(quic)?;
+		send.write_all(&frame(&query)?).await.map_err(quic)?;
 		send.finish().map_err(quic)?;
 
-		let data = recv.read_to_end(64 * 1024).await.map_err(quic)?;
-		if data.len() < 2 {
+		let mut response = recv.read_to_end(MAX_RESPONSE).await.map_err(quic)?;
+		if response.len() < 2 {
 			return Err(UpstreamError::Proto("short DoQ response".into()));
 		}
-		let mut msg = decode(&data[2..])?;
-		msg.metadata.id = original_id;
-		if !matches_query(query, &msg) {
+		response.drain(..2);
+		if !answers(&query, &response) {
 			return Err(UpstreamError::Proto(
 				"DoQ response does not match query".into(),
 			));
 		}
-		Ok(msg)
+		Ok(response)
+	}
+
+	fn is_closed(&self) -> bool {
+		self.0.close_reason().is_some()
 	}
 }
 
-impl Transport for DoqTransport {
-	fn query<'a>(&'a self, query: &'a Message) -> BoxFuture<'a, Result<Message>> {
-		async move {
-			match self.query_inner(query).await {
-				Ok(resp) => Ok(resp),
-				Err(e) => {
-					*self.conn.lock().await = None;
-					tracing::debug!(upstream = %self.desc, error = %e, "DoQ query failed");
-					Err(e)
-				}
-			}
-		}
-		.boxed()
-	}
+/// opens QUIC connections, each from its own socket.
+pub(crate) struct QuicDialer {
+	server_name: String,
+	config: ClientConfig,
+}
 
-	fn describe(&self) -> &str {
-		&self.desc
+impl QuicDialer {
+	/// creates a dialer that verifies the spec's hostname.
+	///
+	/// # Errors
+	///
+	/// returns [`UpstreamError::Tls`] if the TLS configuration does not support QUIC.
+	pub(crate) fn new(spec: &UpstreamSpec) -> Result<Self> {
+		let crypto = QuicClientConfig::try_from(doq_config())
+			.map_err(|e| UpstreamError::Tls(e.to_string()))?;
+		let mut transport = TransportConfig::default();
+		transport.max_idle_timeout(Some(IdleTimeout::try_from(IDLE_TIMEOUT).map_err(quic)?));
+		// the defaults suit bulk transfers. queries are far smaller than the smallest packet size, and
+		// servers have nothing to send unasked.
+		transport
+			.mtu_discovery_config(None)
+			.max_concurrent_bidi_streams(VarInt::from_u32(0))
+			.max_concurrent_uni_streams(VarInt::from_u32(0))
+			.datagram_receive_buffer_size(None)
+			.stream_receive_window(STREAM_WINDOW)
+			.receive_window(CONNECTION_WINDOW);
+		let mut config = ClientConfig::new(Arc::new(crypto));
+		config.transport_config(Arc::new(transport));
+		Ok(Self {
+			server_name: spec.server_name(),
+			config,
+		})
+	}
+}
+
+impl Dial for QuicDialer {
+	type Conn = QuicConnection;
+
+	async fn dial(&self, addr: SocketAddr) -> Result<QuicConnection> {
+		let endpoint = Endpoint::client(local_for(addr))?;
+		let connecting = endpoint
+			.connect_with(self.config.clone(), addr, &self.server_name)
+			.map_err(quic)?;
+		Ok(QuicConnection(connecting.await.map_err(quic)?))
 	}
 }

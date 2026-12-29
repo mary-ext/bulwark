@@ -13,6 +13,7 @@ hashbrown.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+idna.workspace = true
 ipnet.workspace = true
 
 [dev-dependencies]

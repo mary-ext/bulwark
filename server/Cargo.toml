@@ -16,11 +16,8 @@ bulwark-filter.workspace = true
 bulwark-upstream.workspace = true
 bulwark-config.workspace = true
 bulwark-engine.workspace = true
-hickory-proto.workspace = true
 tokio.workspace = true
-futures.workspace = true
 axum.workspace = true
-tower.workspace = true
 tower-http.workspace = true
 rust-embed.workspace = true
 utoipa.workspace = true
@@ -29,12 +26,8 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 anyhow.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-parking_lot.workspace = true
-arc-swap.workspace = true
-ipnet.workspace = true
 time.workspace = true
 argon2.workspace = true
 base64.workspace = true
@@ -47,6 +40,11 @@ mime_guess = "2"
 tikv-jemallocator = "0.8"
 
 [dev-dependencies]
+bulwark-wire.workspace = true
+# reference codec for mock servers.
+hickory-proto.workspace = true
+# latency collection in benchmarks.
+parking_lot.workspace = true
 # local TLS roots for benchmarks and tests.
 bulwark-upstream = { workspace = true, features = ["test-trust-roots"] }
 # mock certificates.

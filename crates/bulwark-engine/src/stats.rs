@@ -559,7 +559,7 @@ mod tests {
 			action,
 			allowlisted: false,
 			rcode: "NOERROR".into(),
-			answers: std::sync::Arc::from([]),
+			answers: Vec::new(),
 			elapsed_ms: ms,
 		}
 	}

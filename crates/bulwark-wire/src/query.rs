@@ -1,7 +1,7 @@
 //! client queries and their replies.
 
 use crate::consts::{
-	AD, CD, CLASS_IN, DO, HEADER_LEN, QR, RA, RCODE_FORMERR, RCODE_NOTIMP, RD, TC, TYPE_OPT,
+	AD, CD, CLASS_IN, DO, HEADER_LEN, OPCODE, QR, RA, RCODE_FORMERR, RCODE_NOTIMP, RD, TC, TYPE_OPT,
 };
 use crate::message::Message;
 use crate::name;
@@ -11,6 +11,10 @@ pub const UDP_PAYLOAD: u16 = 1232;
 
 /// largest UDP reply sent without EDNS.
 const MIN_UDP_REPLY: usize = 512;
+
+/// largest UDP reply sent at all. home networks deliver fragments reliably, so clients that accept more
+/// than [`UDP_PAYLOAD`] are spared the retry over TCP.
+const MAX_UDP_REPLY: usize = 4096;
 
 // #region keys
 
@@ -80,13 +84,23 @@ impl QueryKey {
 
 	/// encodes a recursive query for this key with a transaction id of zero.
 	pub fn to_query(&self) -> Vec<u8> {
-		let flags = self.flags();
+		let mut buf = self.to_query_without_edns();
+		buf[11] = 1;
+		buf.extend(opt_record(self.flags().dnssec_ok));
+		buf
+	}
+
+	/// encodes a query like [`to_query`](Self::to_query) for servers that reject EDNS.
+	pub fn to_query_without_edns(&self) -> Vec<u8> {
 		let mut buf = Vec::with_capacity(HEADER_LEN + self.bytes.len() + OPT_LEN);
 		// AD asks for the authenticated-data bit without requesting DNSSEC records (RFC 6840).
-		let cd = if flags.checking_disabled { CD } else { 0 };
-		buf.extend([0, 0, RD, AD | cd, 0, 1, 0, 0, 0, 0, 0, 1]);
+		let cd = if self.flags().checking_disabled {
+			CD
+		} else {
+			0
+		};
+		buf.extend([0, 0, RD, AD | cd, 0, 1, 0, 0, 0, 0, 0, 0]);
 		buf.extend_from_slice(self.question());
-		buf.extend(opt_record(flags.dnssec_ok));
 		buf
 	}
 }
@@ -146,7 +160,7 @@ pub enum ReplyTransport {
 fn header_reply(query: &[u8], rcode: u8) -> Rejection {
 	let mut reply = [0; HEADER_LEN];
 	reply[..2].copy_from_slice(&query[..2]);
-	reply[2] = QR | (query[2] & (0x78 | RD));
+	reply[2] = QR | (query[2] & (OPCODE | RD));
 	reply[3] = RA | rcode;
 	Rejection::Reply(reply.to_vec())
 }
@@ -161,15 +175,12 @@ impl<'a> Query<'a> {
 		if buf.len() < HEADER_LEN || buf[2] & QR != 0 {
 			return Err(Rejection::Ignore);
 		}
-		if buf[2] & 0x78 != 0 {
+		if buf[2] & OPCODE != 0 {
 			return Err(header_reply(buf, RCODE_NOTIMP));
 		}
 		let Some(message) = Message::parse(buf).filter(|m| !m.question().is_empty()) else {
 			return Err(header_reply(buf, RCODE_FORMERR));
 		};
-		if name::to_text(message.question(), 0).is_none() {
-			return Err(header_reply(buf, RCODE_FORMERR));
-		}
 		let opt = message.opt();
 		let [_, _, opt_flags, _] = opt.map_or(0, |o| o.ttl).to_be_bytes();
 		Ok(Self {
@@ -231,7 +242,7 @@ impl<'a> Query<'a> {
 			ReplyTransport::Tcp => usize::from(u16::MAX),
 			ReplyTransport::Udp => {
 				let accepted = usize::from(self.edns_payload.unwrap_or_default());
-				accepted.clamp(MIN_UDP_REPLY, 4096)
+				accepted.clamp(MIN_UDP_REPLY, MAX_UDP_REPLY)
 			}
 		};
 		if reply.len() + opt_len > max {

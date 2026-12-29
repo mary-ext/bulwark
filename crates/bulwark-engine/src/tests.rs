@@ -10,143 +10,67 @@ use std::time::Duration;
 use bulwark_config::{BlockingMode, ClientConfig};
 use bulwark_filter::list::compile_one;
 use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
+use bulwark_wire::query::ReplyTransport;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
-use hickory_proto::rr::rdata::{A, AAAA};
+use hickory_proto::rr::rdata::svcb::{IpHint, SvcParamKey, SvcParamValue, SVCB};
+use hickory_proto::rr::rdata::{A, AAAA, CNAME, HTTPS};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use tokio::net::UdpSocket;
 
+use crate::block::BlockSettings;
 use crate::cache::{CacheSettings, DnsCache};
 use crate::clients::ClientMatcher;
 use crate::querylog::{QueryAction, QueryLog, QueryLogSettings};
 use crate::stats::{Stats, StatsSettings};
-use crate::{Engine, EngineState, Ingress};
+use crate::{Engine, EngineState};
 
-async fn mock_upstream(answer_ip: Ipv4Addr) -> (SocketAddr, Arc<AtomicU64>) {
+/// answers every query with `answers`, whose owner names default to the question's.
+async fn mock(answers: Vec<(Option<&'static str>, RData)>) -> (SocketAddr, Arc<AtomicU64>) {
 	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
 	let addr = sock.local_addr().unwrap();
 	let count = Arc::new(AtomicU64::new(0));
 	let counter = count.clone();
 	tokio::spawn(async move {
-		let mut buf = vec![0u8; 4096];
-		loop {
-			let (n, peer) = match sock.recv_from(&mut buf).await {
-				Ok(v) => v,
-				Err(_) => break,
-			};
+		let mut buf = [0u8; 4096];
+		while let Ok((n, peer)) = sock.recv_from(&mut buf).await {
 			counter.fetch_add(1, Ordering::SeqCst);
-			let query = Message::from_vec(&buf[..n]).unwrap();
-			let mut resp = query.clone();
+			let mut resp = Message::from_vec(&buf[..n]).unwrap();
 			resp.metadata.message_type = MessageType::Response;
-			resp.metadata.response_code = ResponseCode::NoError;
-			if let Some(q) = query.queries.first() {
-				resp.answers.push(Record::from_rdata(
-					q.name().clone(),
-					300,
-					RData::A(A(answer_ip)),
-				));
+			for (owner, data) in &answers {
+				let owner = match owner {
+					Some(owner) => Name::from_str(owner).unwrap(),
+					None => resp.queries[0].name().clone(),
+				};
+				resp.answers
+					.push(Record::from_rdata(owner, 300, data.clone()));
 			}
 			let _ = sock.send_to(&resp.to_vec().unwrap(), peer).await;
 		}
 	});
 	(addr, count)
 }
-async fn mock_upstream_cname(cname_target: &str, answer_ip: Ipv4Addr) -> SocketAddr {
-	let target = Name::from_str(cname_target).unwrap();
-	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-	let addr = sock.local_addr().unwrap();
-	tokio::spawn(async move {
-		let mut buf = vec![0u8; 4096];
-		loop {
-			let (n, peer) = match sock.recv_from(&mut buf).await {
-				Ok(v) => v,
-				Err(_) => break,
-			};
-			let query = Message::from_vec(&buf[..n]).unwrap();
-			let mut resp = query.clone();
-			resp.metadata.message_type = MessageType::Response;
-			resp.metadata.response_code = ResponseCode::NoError;
-			if let Some(q) = query.queries.first() {
-				resp.answers.push(Record::from_rdata(
-					q.name().clone(),
-					300,
-					RData::CNAME(hickory_proto::rr::rdata::CNAME(target.clone())),
-				));
-				resp.answers.push(Record::from_rdata(
-					target.clone(),
-					300,
-					RData::A(A(answer_ip)),
-				));
-			}
-			let _ = sock.send_to(&resp.to_vec().unwrap(), peer).await;
-		}
-	});
-	addr
+
+async fn mock_upstream(answer_ip: Ipv4Addr) -> (SocketAddr, Arc<AtomicU64>) {
+	mock(vec![(None, RData::A(A(answer_ip)))]).await
 }
+
+async fn mock_upstream_cname(target: &'static str, answer_ip: Ipv4Addr) -> SocketAddr {
+	let alias = RData::CNAME(CNAME(Name::from_str(target).unwrap()));
+	let address = RData::A(A(answer_ip));
+	mock(vec![(None, alias), (Some(target), address)]).await.0
+}
+
 async fn mock_upstream_https(hints: Vec<Ipv4Addr>) -> SocketAddr {
-	use hickory_proto::rr::rdata::svcb::{IpHint, SvcParamKey, SvcParamValue, SVCB};
-	use hickory_proto::rr::rdata::HTTPS;
-	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-	let addr = sock.local_addr().unwrap();
-	tokio::spawn(async move {
-		let mut buf = vec![0u8; 4096];
-		loop {
-			let (n, peer) = match sock.recv_from(&mut buf).await {
-				Ok(v) => v,
-				Err(_) => break,
-			};
-			let query = Message::from_vec(&buf[..n]).unwrap();
-			let mut resp = query.clone();
-			resp.metadata.message_type = MessageType::Response;
-			resp.metadata.response_code = ResponseCode::NoError;
-			if let Some(q) = query.queries.first() {
-				let svcb = SVCB::new(
-					1,
-					Name::root(),
-					vec![(
-						SvcParamKey::Ipv4Hint,
-						SvcParamValue::Ipv4Hint(IpHint(hints.iter().copied().map(A).collect())),
-					)],
-				);
-				resp.answers.push(Record::from_rdata(
-					q.name().clone(),
-					300,
-					RData::HTTPS(HTTPS(svcb)),
-				));
-			}
-			let _ = sock.send_to(&resp.to_vec().unwrap(), peer).await;
-		}
-	});
-	addr
+	let hints = SvcParamValue::Ipv4Hint(IpHint(hints.into_iter().map(A).collect()));
+	let svcb = SVCB::new(1, Name::root(), vec![(SvcParamKey::Ipv4Hint, hints)]);
+	mock(vec![(None, RData::HTTPS(HTTPS(svcb)))]).await.0
 }
+
 async fn mock_upstream_aaaa(answer_ip: Ipv6Addr) -> SocketAddr {
-	let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-	let addr = sock.local_addr().unwrap();
-	tokio::spawn(async move {
-		let mut buf = vec![0u8; 4096];
-		loop {
-			let (n, peer) = match sock.recv_from(&mut buf).await {
-				Ok(v) => v,
-				Err(_) => break,
-			};
-			let query = Message::from_vec(&buf[..n]).unwrap();
-			let mut resp = query.clone();
-			resp.metadata.message_type = MessageType::Response;
-			resp.metadata.response_code = ResponseCode::NoError;
-			if let Some(q) = query.queries.first() {
-				resp.answers.push(Record::from_rdata(
-					q.name().clone(),
-					300,
-					RData::AAAA(AAAA(answer_ip)),
-				));
-			}
-			let _ = sock.send_to(&resp.to_vec().unwrap(), peer).await;
-		}
-	});
-	addr
+	mock(vec![(None, RData::AAAA(AAAA(answer_ip)))]).await.0
 }
 
 async fn make_engine(rules: &str, upstream: SocketAddr) -> Arc<Engine> {
-	let filter = Arc::new(compile_one(rules));
 	let pool = Arc::new(
 		UpstreamPool::build(
 			&[PoolEntry {
@@ -155,23 +79,12 @@ async fn make_engine(rules: &str, upstream: SocketAddr) -> Arc<Engine> {
 			}],
 			PoolSettings {
 				query_timeout: Duration::from_millis(500),
-				bootstrap: vec!["127.0.0.1:1".parse().unwrap()],
 				..Default::default()
 			},
 		)
-		.await
 		.unwrap(),
 	);
-	let state = EngineState {
-		filter,
-		pool,
-		clients: Arc::new(ClientMatcher::default()),
-		filtering_enabled: true,
-		blocking_mode: BlockingMode::NxDomain,
-		block_v4: Ipv4Addr::UNSPECIFIED,
-		block_v6: std::net::Ipv6Addr::UNSPECIFIED,
-		blocked_ttl: 10,
-	};
+	let state = state_with(rules, pool, ClientMatcher::default());
 	Engine::new(
 		state,
 		Arc::new(DnsCache::new(CacheSettings {
@@ -198,8 +111,15 @@ fn query(name: &str, rtype: RecordType) -> Message {
 fn local() -> IpAddr {
 	"127.0.0.1".parse().unwrap()
 }
-fn ingest(m: Message) -> Ingress {
-	Ingress::parse(&m.to_vec().unwrap()).expect("query should be decodable")
+
+async fn ask_from(engine: &Engine, query: Message, client: IpAddr) -> Message {
+	let query = query.to_vec().unwrap();
+	let reply = engine.handle(&query, client, ReplyTransport::Tcp).await;
+	Message::from_vec(&reply.expect("a query gets a reply")).unwrap()
+}
+
+async fn ask(engine: &Engine, query: Message) -> Message {
+	ask_from(engine, query, local()).await
 }
 
 #[tokio::test]
@@ -207,32 +127,24 @@ async fn forwards_and_caches() {
 	let (up, count) = mock_upstream(Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("", up).await;
 
-	let r1 = engine
-		.handle(ingest(query("good.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r1 = ask(&engine, query("good.com.", RecordType::A)).await;
 	assert_eq!(r1.metadata.response_code, ResponseCode::NoError);
 	assert_eq!(r1.answers.len(), 1);
 	assert_eq!(r1.metadata.id, 0xABCD);
-	let r2 = engine
-		.handle(ingest(query("good.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r2 = ask(&engine, query("good.com.", RecordType::A)).await;
 	assert_eq!(r2.answers.len(), 1);
 	assert_eq!(count.load(Ordering::SeqCst), 1);
-	assert_eq!(engine.cache().hit_count(), 1);
+	assert_eq!(engine.cache().counters().hits, 1);
 }
 
 #[tokio::test]
 async fn cache_hit_serves_patched_wire() {
 	let (up, count) = mock_upstream(Ipv4Addr::new(9, 8, 7, 6)).await;
 	let engine = make_engine("", up).await;
-	let _ = engine
-		.handle(ingest(query("hit.com.", RecordType::A)), local())
-		.await;
+	let _ = ask(&engine, query("hit.com.", RecordType::A)).await;
 	let mut q = query("hit.com.", RecordType::A);
 	q.metadata.id = 0x4242;
-	let r = engine.handle(ingest(q), local()).await.into_message();
+	let r = ask(&engine, q).await;
 
 	assert_eq!(
 		count.load(Ordering::SeqCst),
@@ -247,25 +159,58 @@ async fn cache_hit_serves_patched_wire() {
 }
 
 #[tokio::test]
-async fn forwarded_miss_serves_wire_without_reencoding() {
-	let (up, _count) = mock_upstream(Ipv4Addr::new(5, 6, 7, 8)).await;
+async fn reply_echoes_the_question_case_from_cache() {
+	let (up, count) = mock_upstream(Ipv4Addr::new(5, 6, 7, 8)).await;
 	let engine = make_engine("", up).await;
+	for name in ["case.test.", "cAsE.tEsT."] {
+		let mut q = query(name, RecordType::A);
+		q.queries[0].set_name(Name::from_ascii(name).unwrap());
+		let r = ask(&engine, q).await;
+		assert_eq!(r.queries[0].name().to_ascii(), name);
+		assert_eq!(r.answers.len(), 1);
+	}
+	assert_eq!(count.load(Ordering::SeqCst), 1);
+}
 
-	let resp = engine
-		.handle(ingest(query("fresh.com.", RecordType::A)), local())
-		.await;
+#[tokio::test]
+async fn ignores_responses_and_rejects_other_opcodes() {
+	let (up, count) = mock_upstream(Ipv4Addr::new(5, 6, 7, 8)).await;
+	let engine = make_engine("", up).await;
+	let mut response = query("loop.test.", RecordType::A);
+	response.metadata.message_type = MessageType::Response;
+	let response = response.to_vec().unwrap();
+	let reply = engine.handle(&response, local(), ReplyTransport::Udp).await;
+	assert!(reply.is_none(), "replying to a response could loop");
 
-	let bytes = match &resp {
-		crate::EngineResponse::Wire(b) => b.clone(),
-		crate::EngineResponse::Message(_) => panic!("forwarded miss should serve wire bytes"),
-	};
-	let decoded = Message::from_vec(&bytes).expect("served wire decodes");
-	assert_eq!(decoded.metadata.id, 0xABCD);
-	assert_eq!(decoded.metadata.response_code, ResponseCode::NoError);
-	assert_eq!(decoded.answers.len(), 1);
-	assert!(
-		matches!(&decoded.answers[0].data, RData::A(A(ip)) if *ip == Ipv4Addr::new(5, 6, 7, 8))
-	);
+	let mut notify = query("a.test.", RecordType::A).to_vec().unwrap();
+	notify[2] |= 4 << 3;
+	let reply = engine.handle(&notify, local(), ReplyTransport::Udp).await;
+	let reply = Message::from_vec(&reply.unwrap()).unwrap();
+	assert_eq!(reply.metadata.response_code, ResponseCode::NotImp);
+	assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn cname_rewrite_resolves_the_target() {
+	let (up, _) = mock_upstream(Ipv4Addr::new(5, 6, 7, 8)).await;
+	let engine = make_engine("||alias.lan^$dnsrewrite=target.example", up).await;
+	let r = ask(&engine, query("alias.lan.", RecordType::A)).await;
+	assert_eq!(r.answers.len(), 2);
+	assert_eq!(r.answers[1].name.to_ascii(), "target.example.");
+}
+
+#[tokio::test]
+async fn logs_the_query_as_asked() {
+	let (up, _) = mock_upstream(Ipv4Addr::new(5, 6, 7, 8)).await;
+	let engine = make_engine("", up).await;
+	let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+	engine.log().set_sink(tx);
+	ask(&engine, query("logged.test.", RecordType::A)).await;
+	let entry = rx.try_recv().unwrap();
+	assert_eq!(entry.question, "logged.test.");
+	assert_eq!((&*entry.qtype, &*entry.rcode), ("A", "NOERROR"));
+	assert_eq!(entry.answers, ["A 5.6.7.8"]);
+	assert_eq!(entry.upstream(), Some("mock"));
 }
 
 #[tokio::test]
@@ -275,10 +220,7 @@ async fn blocks_filtered_domain() {
 	let (tx, mut rx) = tokio::sync::mpsc::channel(8);
 	engine.log().set_sink(tx);
 
-	let r = engine
-		.handle(ingest(query("ads.example.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("ads.example.com.", RecordType::A)).await;
 	assert_eq!(r.metadata.response_code, ResponseCode::NXDomain);
 	assert_eq!(count.load(Ordering::SeqCst), 0);
 
@@ -295,10 +237,7 @@ async fn uncloaks_blocked_cname_target() {
 	let (tx, mut rx) = tokio::sync::mpsc::channel(8);
 	engine.log().set_sink(tx);
 
-	let r = engine
-		.handle(ingest(query("data.brand.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("data.brand.com.", RecordType::A)).await;
 	assert_eq!(
 		r.metadata.response_code,
 		ResponseCode::NXDomain,
@@ -314,14 +253,14 @@ async fn uncloak_block_is_cached() {
 	let up = mock_upstream_cname("tracker.evil.net.", Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("||tracker.evil.net^", up).await;
 
-	let q = || ingest(query("data.brand.com.", RecordType::A));
-	let r1 = engine.handle(q(), local()).await.into_message();
+	let q = || query("data.brand.com.", RecordType::A);
+	let r1 = ask(&engine, q()).await;
 	assert_eq!(r1.metadata.response_code, ResponseCode::NXDomain);
 
-	let r2 = engine.handle(q(), local()).await.into_message();
+	let r2 = ask(&engine, q()).await;
 	assert_eq!(r2.metadata.response_code, ResponseCode::NXDomain);
 	assert_eq!(
-		engine.cache().hit_count(),
+		engine.cache().counters().hits,
 		1,
 		"the second query must hit the cached block, not re-resolve"
 	);
@@ -332,10 +271,7 @@ async fn blocks_response_by_resolved_ip() {
 	let (up, _count) = mock_upstream(Ipv4Addr::new(9, 9, 9, 9)).await;
 	let engine = make_engine("||9.9.9.9^", up).await;
 
-	let r = engine
-		.handle(ingest(query("sneaky.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("sneaky.com.", RecordType::A)).await;
 	assert_eq!(
 		r.metadata.response_code,
 		ResponseCode::NXDomain,
@@ -348,10 +284,7 @@ async fn blocks_response_on_blocked_https_hint() {
 	let up = mock_upstream_https(vec![Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(6, 6, 6, 6)]).await;
 	let engine = make_engine("||6.6.6.6^", up).await;
 
-	let r = engine
-		.handle(ingest(query("site.com.", RecordType::HTTPS)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("site.com.", RecordType::HTTPS)).await;
 	assert_eq!(
 		r.metadata.response_code,
 		ResponseCode::NXDomain,
@@ -365,13 +298,7 @@ async fn aaaa_answer_is_forwarded_untouched() {
 	let up = mock_upstream_aaaa(v6).await;
 	let engine = make_engine("||tracker.evil.net^", up).await;
 
-	let r = engine
-		.handle(
-			ingest(query("ipv6.example.com.", RecordType::AAAA)),
-			local(),
-		)
-		.await
-		.into_message();
+	let r = ask(&engine, query("ipv6.example.com.", RecordType::AAAA)).await;
 	assert_eq!(r.metadata.response_code, ResponseCode::NoError);
 	assert_eq!(r.answers.len(), 1);
 	assert!(matches!(&r.answers[0].data, RData::AAAA(AAAA(ip)) if *ip == v6));
@@ -383,10 +310,7 @@ async fn blocks_response_by_resolved_ipv6() {
 	let up = mock_upstream_aaaa(v6).await;
 	let engine = make_engine("1234::cdef", up).await;
 
-	let r = engine
-		.handle(ingest(query("sneaky6.com.", RecordType::AAAA)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("sneaky6.com.", RecordType::AAAA)).await;
 	assert_eq!(
 		r.metadata.response_code,
 		ResponseCode::NXDomain,
@@ -399,10 +323,7 @@ async fn clean_https_hint_is_forwarded() {
 	let up = mock_upstream_https(vec![Ipv4Addr::new(1, 1, 1, 1)]).await;
 	let engine = make_engine("||6.6.6.6^", up).await;
 
-	let r = engine
-		.handle(ingest(query("site.com.", RecordType::HTTPS)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("site.com.", RecordType::HTTPS)).await;
 	assert_eq!(r.metadata.response_code, ResponseCode::NoError);
 	assert_eq!(r.answers.len(), 1, "the HTTPS record should pass through");
 	assert!(matches!(&r.answers[0].data, RData::HTTPS(_)));
@@ -413,10 +334,7 @@ async fn clean_cname_chain_is_forwarded() {
 	let up = mock_upstream_cname("cdn.good.net.", Ipv4Addr::new(5, 6, 7, 8)).await;
 	let engine = make_engine("||tracker.evil.net^", up).await;
 
-	let r = engine
-		.handle(ingest(query("www.brand.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("www.brand.com.", RecordType::A)).await;
 	assert_eq!(r.metadata.response_code, ResponseCode::NoError);
 	assert_eq!(r.answers.len(), 2);
 	assert!(r
@@ -430,10 +348,7 @@ async fn rewrites_to_custom_ip() {
 	let (up, _count) = mock_upstream(Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("||router.lan^$dnsrewrite=10.0.0.1", up).await;
 
-	let r = engine
-		.handle(ingest(query("router.lan.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("router.lan.", RecordType::A)).await;
 	assert_eq!(r.answers.len(), 1);
 	assert!(matches!(&r.answers[0].data, RData::A(A(ip)) if *ip == Ipv4Addr::new(10, 0, 0, 1)));
 }
@@ -443,12 +358,8 @@ async fn records_statistics() {
 	let (up, _) = mock_upstream(Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("||bad.com^", up).await;
 
-	engine
-		.handle(ingest(query("bad.com.", RecordType::A)), local())
-		.await;
-	engine
-		.handle(ingest(query("good.com.", RecordType::A)), local())
-		.await;
+	ask(&engine, query("bad.com.", RecordType::A)).await;
+	ask(&engine, query("good.com.", RecordType::A)).await;
 
 	let snap = engine.stats().snapshot(10, &engine.clients());
 	assert_eq!(snap.total, 2);
@@ -461,10 +372,7 @@ async fn records_statistics() {
 async fn servfail_when_no_upstream_answers() {
 	let dead: SocketAddr = "127.0.0.1:1".parse().unwrap();
 	let engine = make_engine("", dead).await;
-	let r = engine
-		.handle(ingest(query("anything.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r = ask(&engine, query("anything.com.", RecordType::A)).await;
 	assert_eq!(r.metadata.response_code, ResponseCode::ServFail);
 }
 fn state_with(rules: &str, pool: Arc<UpstreamPool>, clients: ClientMatcher) -> EngineState {
@@ -473,10 +381,12 @@ fn state_with(rules: &str, pool: Arc<UpstreamPool>, clients: ClientMatcher) -> E
 		pool,
 		clients: Arc::new(clients),
 		filtering_enabled: true,
-		blocking_mode: BlockingMode::NxDomain,
-		block_v4: Ipv4Addr::UNSPECIFIED,
-		block_v6: Ipv6Addr::UNSPECIFIED,
-		blocked_ttl: 10,
+		blocking: BlockSettings {
+			mode: BlockingMode::NxDomain,
+			v4: Ipv4Addr::UNSPECIFIED,
+			v6: Ipv6Addr::UNSPECIFIED,
+			ttl: 10,
+		},
 	}
 }
 
@@ -485,10 +395,7 @@ async fn reload_unblocks_cached_cloaked_answer() {
 	let up = mock_upstream_cname("tracker.evil.net.", Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("||tracker.evil.net^", up).await;
 
-	let r1 = engine
-		.handle(ingest(query("data.brand.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r1 = ask(&engine, query("data.brand.com.", RecordType::A)).await;
 	assert_eq!(
 		r1.metadata.response_code,
 		ResponseCode::NXDomain,
@@ -496,10 +403,7 @@ async fn reload_unblocks_cached_cloaked_answer() {
 	);
 	engine.swap_state(state_with("", engine.pool(), ClientMatcher::default()));
 
-	let r2 = engine
-		.handle(ingest(query("data.brand.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r2 = ask(&engine, query("data.brand.com.", RecordType::A)).await;
 	assert_eq!(
 		r2.metadata.response_code,
 		ResponseCode::NoError,
@@ -512,7 +416,7 @@ async fn reload_unblocks_cached_cloaked_answer() {
 		"the previously-cloaked raw answer is served straight from cache"
 	);
 	assert_eq!(
-		engine.cache().hit_count(),
+		engine.cache().counters().hits,
 		1,
 		"served from the cached raw answer, not re-resolved upstream"
 	);
@@ -523,10 +427,7 @@ async fn reload_blocks_cached_clean_answer() {
 	let up = mock_upstream_cname("tracker.evil.net.", Ipv4Addr::new(1, 2, 3, 4)).await;
 	let engine = make_engine("", up).await; // nothing blocked yet
 
-	let r1 = engine
-		.handle(ingest(query("data.brand.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r1 = ask(&engine, query("data.brand.com.", RecordType::A)).await;
 	assert_eq!(
 		r1.metadata.response_code,
 		ResponseCode::NoError,
@@ -539,17 +440,14 @@ async fn reload_blocks_cached_clean_answer() {
 		ClientMatcher::default(),
 	));
 
-	let r2 = engine
-		.handle(ingest(query("data.brand.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let r2 = ask(&engine, query("data.brand.com.", RecordType::A)).await;
 	assert_eq!(
 		r2.metadata.response_code,
 		ResponseCode::NXDomain,
 		"the reload must block the now-matching cached answer"
 	);
 	assert_eq!(
-		engine.cache().hit_count(),
+		engine.cache().counters().hits,
 		1,
 		"decided from the cached raw answer, no re-resolve"
 	);
@@ -568,26 +466,20 @@ async fn unfiltered_client_cache_does_not_leak_to_filtered_client() {
 	}]);
 	engine.swap_state(state_with("||tracker.evil.net^", engine.pool(), clients));
 	let unfiltered: IpAddr = "127.0.0.2".parse().unwrap();
-	let rb = engine
-		.handle(ingest(query("data.brand.com.", RecordType::A)), unfiltered)
-		.await
-		.into_message();
+	let rb = ask_from(&engine, query("data.brand.com.", RecordType::A), unfiltered).await;
 	assert_eq!(
 		rb.metadata.response_code,
 		ResponseCode::NoError,
 		"the unfiltered client is not filtered"
 	);
-	let ra = engine
-		.handle(ingest(query("data.brand.com.", RecordType::A)), local())
-		.await
-		.into_message();
+	let ra = ask(&engine, query("data.brand.com.", RecordType::A)).await;
 	assert_eq!(
 		ra.metadata.response_code,
 		ResponseCode::NXDomain,
 		"the filtered client must be blocked despite the cached raw answer"
 	);
 	assert_eq!(
-		engine.cache().hit_count(),
+		engine.cache().counters().hits,
 		1,
 		"the filtered client decided from cache, with no second upstream round-trip"
 	);

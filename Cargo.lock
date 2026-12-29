@@ -429,7 +429,6 @@ name = "bulwark"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "arc-swap",
  "argon2",
  "axum",
  "base64 0.23.1",
@@ -437,8 +436,8 @@ dependencies = [
  "bulwark-engine",
  "bulwark-filter",
  "bulwark-upstream",
+ "bulwark-wire",
  "bytes",
- "futures",
  "h3",
  "h3-quinn",
  "hickory-proto",
@@ -447,7 +446,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "ipnet",
  "mime_guess",
  "parking_lot 0.13.0",
  "quinn",
@@ -461,12 +459,11 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
- "thiserror",
+ "tempfile",
  "tikv-jemallocator",
  "time",
  "tokio",
  "tokio-rustls",
- "tower",
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
@@ -491,20 +488,17 @@ dependencies = [
 name = "bulwark-engine"
 version = "0.1.0"
 dependencies = [
- "ahash",
  "arc-swap",
  "bulwark-config",
  "bulwark-filter",
  "bulwark-upstream",
- "futures",
+ "bulwark-wire",
  "hickory-proto",
  "ipnet",
  "lru",
  "parking_lot 0.13.0",
- "rand 0.10.5",
  "serde",
  "serde_json",
- "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "tokio",
@@ -517,6 +511,7 @@ version = "0.1.0"
 dependencies = [
  "ahash",
  "hashbrown",
+ "idna",
  "ipnet",
  "regex",
  "serde",
@@ -532,7 +527,7 @@ name = "bulwark-upstream"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "bytes",
+ "bulwark-wire",
  "futures",
  "hickory-proto",
  "parking_lot 0.13.0",

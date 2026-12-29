@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use bulwark_config::{Config, FilteringConfig};
+use bulwark_engine::block::BlockSettings;
 use bulwark_engine::cache::{CacheSettings, DnsCache};
 use bulwark_engine::clients::ClientMatcher;
 use bulwark_engine::querylog::{QueryLog, QueryLogSettings};
@@ -119,8 +120,8 @@ fn same_rules(a: &FilteringConfig, b: &FilteringConfig) -> bool {
 ///
 /// # Errors
 ///
-/// returns an error if an upstream spec is invalid or its hostname does not resolve.
-pub async fn build_pool(cfg: &Config, prev: Option<&UpstreamPool>) -> anyhow::Result<UpstreamPool> {
+/// returns an error if an upstream spec is invalid.
+pub fn build_pool(cfg: &Config, prev: Option<&UpstreamPool>) -> anyhow::Result<UpstreamPool> {
 	let entries: Vec<PoolEntry> = cfg
 		.upstreams
 		.active_specs()
@@ -132,15 +133,11 @@ pub async fn build_pool(cfg: &Config, prev: Option<&UpstreamPool>) -> anyhow::Re
 	let settings = PoolSettings {
 		query_timeout: Duration::from_secs(cfg.upstreams.timeout_secs.max(1)),
 		bootstrap: cfg.upstreams.bootstrap.clone(),
-		..Default::default()
 	};
-	let mut pool = UpstreamPool::build(&entries, settings)
-		.await
-		.context("building upstream pool")?;
+	let pool = UpstreamPool::build(&entries, settings).context("building upstream pool")?;
 	if let Some(prev) = prev {
 		pool.adopt_health_from(prev);
 	}
-	pool.start_probing();
 	Ok(pool)
 }
 
@@ -150,10 +147,12 @@ fn engine_state(cfg: &Config, filter: Arc<FilterEngine>, pool: Arc<UpstreamPool>
 		pool,
 		clients: Arc::new(ClientMatcher::build(&cfg.clients)),
 		filtering_enabled: cfg.filtering.enabled,
-		blocking_mode: cfg.filtering.blocking_mode,
-		block_v4: cfg.filtering.custom_block_ipv4,
-		block_v6: cfg.filtering.custom_block_ipv6,
-		blocked_ttl: cfg.filtering.blocked_ttl_secs,
+		blocking: BlockSettings {
+			mode: cfg.filtering.blocking_mode,
+			v4: cfg.filtering.custom_block_ipv4,
+			v6: cfg.filtering.custom_block_ipv6,
+			ttl: cfg.filtering.blocked_ttl_secs,
+		},
 	}
 }
 
@@ -186,13 +185,12 @@ fn stats_settings(cfg: &Config) -> StatsSettings {
 ///
 /// # Errors
 ///
-/// returns an error if the upstream pool cannot be built.
-pub async fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Engine>> {
+/// returns an error if an upstream spec is invalid.
+pub fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Engine>> {
 	let (filter, _counts) = compile_filters(&cfg.filtering, paths);
-	let pool = build_pool(cfg, None).await?;
+	let pool = build_pool(cfg, None)?;
 	let state = engine_state(cfg, Arc::new(filter), Arc::new(pool));
 	let cache = Arc::new(DnsCache::new(cache_settings(cfg)));
-	cache.set_store_summaries(cfg.query_log.enabled);
 	let log = Arc::new(QueryLog::new(query_log_settings(cfg)));
 	let stats = Arc::new(Stats::new(stats_settings(cfg)));
 	Ok(Engine::new(state, cache, log, stats))
@@ -229,15 +227,13 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 	let pool = if old_cfg.upstreams == new_cfg.upstreams {
 		state.engine.pool()
 	} else {
-		Arc::new(build_pool(&new_cfg, Some(state.engine.pool().as_ref())).await?)
+		Arc::new(build_pool(&new_cfg, Some(state.engine.pool().as_ref()))?)
 	};
 	let engine_state = engine_state(&new_cfg, filter, pool);
 	new_cfg.save(&state.paths.config).context("saving config")?;
 	state.engine.swap_state(engine_state);
 
-	let cache = state.engine.cache();
-	cache.reconfigure(cache_settings(&new_cfg));
-	cache.set_store_summaries(new_cfg.query_log.enabled);
+	state.engine.cache().reconfigure(cache_settings(&new_cfg));
 	state.engine.log().reconfigure(query_log_settings(&new_cfg));
 	state.engine.stats().reconfigure(stats_settings(&new_cfg));
 

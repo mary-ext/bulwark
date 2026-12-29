@@ -47,7 +47,7 @@ async fn main() -> anyhow::Result<()> {
 
 	tracing::info!(data_dir = %paths.data_dir.display(), "starting bulwark");
 
-	let engine = app::build_engine(&config, &paths).await?;
+	let engine = app::build_engine(&config, &paths)?;
 
 	if config.stats.persist {
 		persist::load_stats(&paths.stats, &engine);
