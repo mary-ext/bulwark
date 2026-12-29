@@ -65,12 +65,13 @@ pub fn cache_ttl(message: &Message<'_>) -> Option<u32> {
 		return None;
 	}
 	let answer_ttl = message.answers().map(|r| r.ttl).min();
-	Some(answer_ttl.unwrap_or_else(|| {
-		message
-			.records()
-			.find(|r| r.section == Section::Authority && r.rtype == TYPE_SOA)
-			.map_or(DEFAULT_NEGATIVE_TTL, |soa| negative_ttl(&soa))
-	}))
+	// also present if there are answers, but only aliases leading to a name without the wanted record.
+	let negative_ttl = message
+		.records()
+		.find(|r| r.section == Section::Authority && r.rtype == TYPE_SOA)
+		.map(|soa| negative_ttl(&soa));
+	let ttl = answer_ttl.into_iter().chain(negative_ttl).min();
+	Some(ttl.unwrap_or(DEFAULT_NEGATIVE_TTL))
 }
 
 /// RFC 2308: the lesser of the SOA's minimum, which is its last field, and its own TTL.

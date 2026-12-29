@@ -243,6 +243,12 @@ fn cache_ttls() {
 		.authorities
 		.push(Record::from_rdata(name("test."), 900, RData::SOA(soa)));
 	assert_eq!(ttl(&negative.to_vec().unwrap()), Some(120), "SOA minimum");
+	let alias = RData::CNAME(CNAME(name("b.test.")));
+	negative
+		.answers
+		.push(Record::from_rdata(name("a.test."), 86_400, alias));
+	let wire = negative.to_vec().unwrap();
+	assert_eq!(ttl(&wire), Some(120), "nothing behind an alias");
 	negative.metadata.response_code = hickory_proto::op::ResponseCode::ServFail;
 	assert_eq!(ttl(&negative.to_vec().unwrap()), None);
 }
