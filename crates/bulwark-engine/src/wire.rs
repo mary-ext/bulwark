@@ -116,7 +116,8 @@ fn read_question_name(buf: &[u8], start: usize) -> Option<(String, usize)> {
 					// accept only bytes hickory emits without escaping.
 					let is_first = j == 0;
 					let safe = c.is_ascii_alphanumeric()
-						|| c == b'_' || (c == b'-' && !is_first)
+						|| c == b'_'
+						|| (c == b'-' && !is_first)
 						|| (c == b'*' && is_first);
 					if !safe {
 						return None;

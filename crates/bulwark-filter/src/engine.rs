@@ -622,12 +622,8 @@ impl FilterEngine {
 				return false;
 			}
 		}
-		if matches!(r.action, Action::Block | Action::Rewrite)
-			&& m.denyallow.iter().any(|base| is_subdomain_of(domain, base))
-		{
-			return false;
-		}
-		true
+		let honors_denyallow = matches!(r.action, Action::Block | Action::Rewrite);
+		!(honors_denyallow && m.denyallow.iter().any(|base| is_subdomain_of(domain, base)))
 	}
 
 	/// match a query. `domain` is normalised (lowercased, no trailing dot);
