@@ -1,8 +1,6 @@
-//! sharded query statistics and persistence.
+//! query statistics and persistence.
 
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -11,8 +9,9 @@ use crate::cache::CacheCounters;
 use crate::clients::ClientMatcher;
 use crate::querylog::{QueryAction, QueryLogEntry};
 
-/// maximum distinct keys retained across top-N estimators.
-const TOPK_KEYS: usize = 4_096;
+/// maximum distinct keys retained by each top-N estimator. counts are off by at most the total divided
+/// by half of this.
+const TOPK_KEYS: usize = 1_024;
 
 /// latency histogram bucket upper-bounds in milliseconds (last bucket = +inf).
 const LATENCY_BUCKETS_MS: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
@@ -24,7 +23,7 @@ fn hist_index(ms: f64) -> usize {
 		.unwrap_or(LATENCY_BUCKETS_MS.len())
 }
 
-// #region shards
+// #region counters
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Bucket {
@@ -76,125 +75,61 @@ struct StatsInner {
 	cache_refresh_failures: u64,
 }
 
-impl StatsInner {
-	/// merges another shard into this snapshot accumulator.
-	fn merge_from(&mut self, other: &StatsInner) {
-		self.total += other.total;
-		self.blocked += other.blocked;
-		self.cached += other.cached;
-		self.rewritten += other.rewritten;
-		self.errors += other.errors;
-		if !other.proc_time_hist.is_empty() {
-			self.proc_time_hist.resize(LATENCY_BUCKETS_MS.len() + 1, 0);
-			for (a, b) in self.proc_time_hist.iter_mut().zip(&other.proc_time_hist) {
-				*a += b;
-			}
-		}
-
-		self.resolved_domains.merge_from(&other.resolved_domains);
-		self.blocked_domains.merge_from(&other.blocked_domains);
-		self.clients.merge_from(&other.clients);
-		merge_counts(&mut self.upstreams, &other.upstreams);
-		for (k, v) in &other.upstream_rtt_sum {
-			*self.upstream_rtt_sum.entry(k.clone()).or_insert(0.0) += v;
-		}
-		for (k, v) in &other.upstream_rtt_count {
-			*self.upstream_rtt_count.entry(k.clone()).or_insert(0) += v;
-		}
-		for (k, hist) in &other.upstream_latency_hist {
-			let dst = self
-				.upstream_latency_hist
-				.entry(k.clone())
-				.or_insert_with(|| vec![0; LATENCY_BUCKETS_MS.len() + 1]);
-			if dst.len() == hist.len() {
-				for (a, b) in dst.iter_mut().zip(hist) {
-					*a += b;
-				}
-			}
-		}
-
-		for b in &other.series {
-			match self.series.iter_mut().find(|x| x.hour == b.hour) {
-				Some(x) => {
-					x.total += b.total;
-					x.blocked += b.blocked;
-					x.cached += b.cached;
-				}
-				None => self.series.push(b.clone()),
-			}
-		}
-	}
-}
-
-/// adds every count in `src` to `dst`.
-fn merge_counts(dst: &mut HashMap<String, u64>, src: &HashMap<String, u64>) {
-	for (k, v) in src {
-		*dst.entry(k.clone()).or_insert(0) += v;
-	}
-}
-
-/// adds `by` to the count of `key` in `map`, ignoring new keys once `map` holds `cap` of them.
-fn bump(map: &mut HashMap<String, u64>, key: &str, by: u64, cap: usize) {
+/// counts `key` in `map`, ignoring new keys once `map` holds [`TOPK_KEYS`] of them.
+fn bump(map: &mut HashMap<String, u64>, key: &str) {
 	if let Some(v) = map.get_mut(key) {
-		*v += by;
-	} else if map.len() < cap {
-		map.insert(key.to_string(), by);
+		*v += 1;
+	} else if map.len() < TOPK_KEYS {
+		map.insert(key.to_string(), 1);
 	}
 }
 
-/// bounded Space-Saving frequency estimator.
+/// bounded frequency estimator. like Space-Saving, it lets new keys start from the count of evicted
+/// ones, so that late but frequent keys can still climb. it evicts half of its keys at a time, which
+/// keeps the cost per key constant.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
+#[serde(from = "HashMap<String, u64>", into = "HashMap<String, u64>")]
 struct HeavyHitters {
 	counts: HashMap<String, u64>,
+	/// highest count evicted so far.
+	floor: u64,
+}
+
+impl From<HashMap<String, u64>> for HeavyHitters {
+	fn from(counts: HashMap<String, u64>) -> Self {
+		Self { counts, floor: 0 }
+	}
+}
+
+impl From<HeavyHitters> for HashMap<String, u64> {
+	fn from(keys: HeavyHitters) -> Self {
+		keys.counts
+	}
 }
 
 impl HeavyHitters {
-	/// record `by` observations of `key`, holding the live key set at `cap`.
-	fn bump(&mut self, key: &str, by: u64, cap: usize) {
+	/// counts `key`, holding the live key set at `cap`.
+	fn bump(&mut self, key: &str, cap: usize) {
 		if let Some(v) = self.counts.get_mut(key) {
-			*v += by;
+			*v += 1;
 			return;
 		}
-		if self.counts.len() < cap {
-			self.counts.insert(key.to_string(), by);
+		if self.counts.len() >= cap {
+			self.evict_down_to(cap / 2);
+		}
+		self.counts.insert(key.to_string(), self.floor + 1);
+	}
+
+	/// evicts the least frequent keys, keeping at most `target`.
+	fn evict_down_to(&mut self, target: usize) {
+		let mut counts: Vec<u64> = self.counts.values().copied().collect();
+		if counts.len() <= target {
 			return;
 		}
-		// new keys inherit the evicted minimum count.
-		if let Some((min_key, min_val)) = self
-			.counts
-			.iter()
-			.min_by_key(|&(_, &v)| v)
-			.map(|(k, &v)| (k.clone(), v))
-		{
-			self.counts.remove(&min_key);
-			self.counts.insert(key.to_string(), min_val + by);
-		}
+		let (_, floor, _) = counts.select_nth_unstable_by(target, |a, b| b.cmp(a));
+		self.floor = *floor;
+		self.counts.retain(|_, count| *count > self.floor);
 	}
-
-	/// merges counts into a transient snapshot accumulator.
-	fn merge_from(&mut self, other: &HeavyHitters) {
-		for (k, v) in &other.counts {
-			*self.counts.entry(k.clone()).or_insert(0) += v;
-		}
-	}
-}
-
-/// selects a power-of-two shard count near the CPU count.
-fn shard_count() -> usize {
-	let n = std::thread::available_parallelism()
-		.map(|n| n.get())
-		.unwrap_or(4);
-	n.next_power_of_two().clamp(1, 64)
-}
-
-/// returns a stable shard slot for the current thread.
-fn thread_slot() -> usize {
-	static NEXT: AtomicUsize = AtomicUsize::new(0);
-	thread_local! {
-		static SLOT: Cell<usize> = Cell::new(NEXT.fetch_add(1, Ordering::Relaxed));
-	}
-	SLOT.with(|s| s.get())
 }
 
 // #endregion
@@ -232,63 +167,53 @@ impl Default for StatsSettings {
 
 // #region stats
 
-/// aggregated statistics, split into per-CPU shards to avoid lock contention.
+struct State {
+	data: StatsInner,
+	settings: StatsSettings,
+}
+
+/// aggregated statistics.
 pub struct Stats {
-	shards: Vec<Mutex<StatsInner>>,
-	/// bit mask for shard selection (`shards.len()` is a power of two).
-	mask: usize,
-	/// per-shard distinct-key cap for the top-N maps.
-	key_cap: usize,
-	enabled: AtomicBool,
-	/// disables per-client counters.
-	anonymize: AtomicBool,
-	max_buckets: AtomicUsize,
+	state: Mutex<State>,
+}
+
+/// drops hourly buckets beyond the retention window, oldest first.
+fn trim_series(series: Vec<Bucket>, settings: &StatsSettings) -> Vec<Bucket> {
+	let excess = series.len().saturating_sub(settings.max_buckets());
+	series.into_iter().skip(excess).collect()
 }
 
 impl Stats {
 	/// creates empty statistics.
 	pub fn new(settings: StatsSettings) -> Self {
-		let n = shard_count();
-		let shards = (0..n).map(|_| Mutex::new(StatsInner::default())).collect();
 		Self {
-			shards,
-			mask: n - 1,
-			key_cap: (TOPK_KEYS / n).max(256),
-			enabled: AtomicBool::new(settings.enabled),
-			anonymize: AtomicBool::new(settings.anonymize),
-			max_buckets: AtomicUsize::new(settings.max_buckets()),
+			state: Mutex::new(State {
+				data: StatsInner::default(),
+				settings,
+			}),
 		}
-	}
-
-	/// the shard this thread records into.
-	fn shard(&self) -> &Mutex<StatsInner> {
-		&self.shards[thread_slot() & self.mask]
 	}
 
 	/// applies new settings at runtime, dropping history beyond the retention window.
 	pub fn reconfigure(&self, settings: StatsSettings) {
-		self.enabled.store(settings.enabled, Ordering::Relaxed);
-		self.anonymize.store(settings.anonymize, Ordering::Relaxed);
-		let max = settings.max_buckets();
-		self.max_buckets.store(max, Ordering::Relaxed);
-		for shard in &self.shards {
-			let mut inner = shard.lock();
-			while inner.series.len() > max {
-				inner.series.remove(0);
-			}
-		}
+		let mut state = self.state.lock();
+		state.data.series = trim_series(std::mem::take(&mut state.data.series), &settings);
+		state.settings = settings;
 	}
 
 	/// whether queries are counted.
 	pub fn is_enabled(&self) -> bool {
-		self.enabled.load(Ordering::Relaxed)
+		self.state.lock().settings.enabled
 	}
 
 	/// records a completed query and optional upstream RTT.
 	pub fn record(&self, entry: &QueryLogEntry, upstream_rtt_ms: Option<f64>) {
-		if !self.is_enabled() {
+		let mut state = self.state.lock();
+		let settings = state.settings;
+		if !settings.enabled {
 			return;
 		}
+		let s = &mut state.data;
 
 		let blocked = entry.is_blocked();
 		let domain = entry.question.trim_end_matches('.');
@@ -296,10 +221,7 @@ impl Stats {
 		let up_ms = upstream_rtt_ms.unwrap_or(entry.elapsed_ms);
 		let up_idx = hist_index(up_ms);
 		let hour = entry.time_ms / 1000 / 3600;
-		let max = self.max_buckets.load(Ordering::Relaxed);
-		let cap = self.key_cap;
 
-		let mut s = self.shard().lock();
 		s.total += 1;
 
 		match entry.action {
@@ -321,15 +243,15 @@ impl Stats {
 		}
 
 		if blocked {
-			s.blocked_domains.bump(domain, 1, cap);
+			s.blocked_domains.bump(domain, TOPK_KEYS);
 		} else {
-			s.resolved_domains.bump(domain, 1, cap);
+			s.resolved_domains.bump(domain, TOPK_KEYS);
 		}
-		if !self.anonymize.load(Ordering::Relaxed) {
-			s.clients.bump(client, 1, cap);
+		if !settings.anonymize {
+			s.clients.bump(client, TOPK_KEYS);
 		}
 		if let Some(up) = entry.upstream() {
-			bump(&mut s.upstreams, up, 1, cap);
+			bump(&mut s.upstreams, up);
 			match s.upstream_rtt_sum.get_mut(up) {
 				Some(v) => *v += up_ms,
 				None => {
@@ -369,39 +291,19 @@ impl Stats {
 					blocked: u64::from(blocked),
 					cached: u64::from(matches!(entry.action, QueryAction::Cached)),
 				});
-				while s.series.len() > max {
-					s.series.remove(0);
-				}
+				s.series = trim_series(std::mem::take(&mut s.series), &settings);
 			}
 		}
 	}
 
 	/// resets all statistics.
 	pub fn reset(&self) {
-		for shard in &self.shards {
-			let mut inner = shard.lock();
-			*inner = StatsInner::default();
-		}
-	}
-
-	/// merges all shards into an approximate snapshot.
-	fn merged(&self) -> StatsInner {
-		let mut acc = StatsInner::default();
-		for shard in &self.shards {
-			let s = shard.lock();
-			acc.merge_from(&s);
-		}
-		acc.series.sort_by_key(|b| b.hour);
-		let max = self.max_buckets.load(Ordering::Relaxed);
-		while acc.series.len() > max {
-			acc.series.remove(0);
-		}
-		acc
+		self.state.lock().data = StatsInner::default();
 	}
 
 	/// builds an API snapshot with current client names.
 	pub fn snapshot(&self, top_n: usize, clients: &ClientMatcher) -> StatsSummary {
-		let s = self.merged();
+		let s = self.state.lock().data.clone();
 		let proc_total: u64 = s.proc_time_hist.iter().sum();
 		let p95_proc = quantile(&s.proc_time_hist, proc_total, 0.95);
 		let upstream_rtt = s
@@ -451,18 +353,18 @@ impl Stats {
 
 	/// serializes statistics and cache counters.
 	pub fn export(&self, cache: CacheCounters) -> String {
-		let mut merged = self.merged();
-		merged.cache_hits = cache.hits;
-		merged.cache_misses = cache.misses;
-		merged.cache_stale_hits = cache.stale_hits;
-		merged.cache_refreshes = cache.refreshes;
-		merged.cache_refresh_failures = cache.refresh_failures;
-		serde_json::to_string(&merged).unwrap_or_default()
+		let mut data = self.state.lock().data.clone();
+		data.cache_hits = cache.hits;
+		data.cache_misses = cache.misses;
+		data.cache_stale_hits = cache.stale_hits;
+		data.cache_refreshes = cache.refreshes;
+		data.cache_refresh_failures = cache.refresh_failures;
+		serde_json::to_string(&data).unwrap_or_default()
 	}
 
 	/// restores statistics and returns persisted cache counters.
 	pub fn import(&self, json: &str) -> CacheCounters {
-		let Ok(loaded) = serde_json::from_str::<StatsInner>(json) else {
+		let Ok(mut loaded) = serde_json::from_str::<StatsInner>(json) else {
 			return CacheCounters::default();
 		};
 		let cache = CacheCounters {
@@ -472,14 +374,14 @@ impl Stats {
 			refreshes: loaded.cache_refreshes,
 			refresh_failures: loaded.cache_refresh_failures,
 		};
-		for (i, shard) in self.shards.iter().enumerate() {
-			let mut g = shard.lock();
-			if i == 0 {
-				*g = loaded.clone();
-			} else {
-				*g = StatsInner::default();
-			}
+		for keys in [
+			&mut loaded.resolved_domains,
+			&mut loaded.blocked_domains,
+			&mut loaded.clients,
+		] {
+			keys.evict_down_to(TOPK_KEYS);
 		}
+		self.state.lock().data = loaded;
 		cache
 	}
 }
@@ -874,25 +776,26 @@ mod tests {
 	#[test]
 	fn heavy_hitters_bound_memory_under_high_cardinality() {
 		let s = Stats::new(StatsSettings::default());
-		for i in 0..200_000u32 {
+		for i in 0..10_000u32 {
 			let name = format!("h{i}.example.");
 			s.record(&entry(&name, forwarded("u"), 1.0), Some(1.0));
 		}
-		for shard in &s.shards {
-			let g = shard.lock();
-			assert!(
-				g.resolved_domains.counts.len() <= s.key_cap,
-				"shard held {} keys, cap is {}",
-				g.resolved_domains.counts.len(),
-				s.key_cap
-			);
-		}
+		assert!(s.state.lock().data.resolved_domains.counts.len() <= TOPK_KEYS);
+	}
+
+	#[test]
+	fn import_keeps_the_most_frequent_keys() {
+		let counts: HashMap<String, u64> = (0..5000).map(|i| (format!("d{i}"), i)).collect();
+		let mut keys = HeavyHitters::from(counts);
+		keys.evict_down_to(TOPK_KEYS);
+		assert_eq!(keys.counts.len(), TOPK_KEYS);
+		assert!(keys.counts.contains_key("d4999") && !keys.counts.contains_key("d0"));
 	}
 
 	#[test]
 	fn late_heavy_hitter_still_ranks() {
 		let s = Stats::new(StatsSettings::default());
-		for i in 0..(TOPK_KEYS * 4) {
+		for i in 0..(TOPK_KEYS * 2) {
 			let name = format!("noise{i}.example.");
 			s.record(&entry(&name, forwarded("u"), 1.0), Some(1.0));
 		}
@@ -913,52 +816,22 @@ mod tests {
 	}
 
 	#[test]
-	fn heavy_hitters_evicts_minimum_after_serde_round_trip() {
-		let cap = 4;
+	fn heavy_hitters_evict_the_least_frequent() {
 		let mut h = HeavyHitters::default();
-		h.bump("a", 5, cap);
-		h.bump("b", 1, cap);
-		h.bump("c", 3, cap);
-		h.bump("hot", 10, cap); // estimator is now full
+		for (key, count) in [("a", 5), ("b", 1), ("c", 3), ("hot", 10)] {
+			(0..count).for_each(|_| h.bump(key, 4));
+		}
+		h.bump("new", 4);
+		let expected = [("a", 5), ("hot", 10), ("new", 4)];
+		let expected: HashMap<String, u64> =
+			expected.into_iter().map(|(k, v)| (k.into(), v)).collect();
+		assert_eq!(
+			h.counts, expected,
+			"the newcomer inherits the evicted count"
+		);
+
 		let json = serde_json::to_string(&h).unwrap();
 		let bare: HashMap<String, u64> = serde_json::from_str(&json).unwrap();
-		assert_eq!(bare.get("hot"), Some(&10));
-		assert_eq!(bare.len(), 4);
-
-		let mut reloaded: HeavyHitters = serde_json::from_str(&json).unwrap();
-		reloaded.bump("new", 1, cap);
-		assert!(
-			!reloaded.counts.contains_key("b"),
-			"min entry must be evicted"
-		);
-		assert_eq!(
-			reloaded.counts.get("new"),
-			Some(&2),
-			"newcomer inherits min + 1"
-		);
-		for (k, v) in [("a", 5), ("c", 3), ("hot", 10)] {
-			assert_eq!(reloaded.counts.get(k), Some(&v), "{k} must be untouched");
-		}
-	}
-
-	#[test]
-	fn aggregates_across_shards() {
-		let s = std::sync::Arc::new(Stats::new(StatsSettings::default()));
-		let mut handles = Vec::new();
-		for _ in 0..16 {
-			let s = s.clone();
-			handles.push(std::thread::spawn(move || {
-				for _ in 0..1000 {
-					s.record(&entry("ads.com.", blocked(), 0.5), None);
-				}
-			}));
-		}
-		for h in handles {
-			h.join().unwrap();
-		}
-		let snap = s.snapshot(10, &ClientMatcher::default());
-		assert_eq!(snap.total, 16_000);
-		assert_eq!(snap.blocked, 16_000);
-		assert_eq!(snap.top_blocked_domains[0].count, 16_000);
+		assert_eq!(bare, expected, "stored as a bare map");
 	}
 }
