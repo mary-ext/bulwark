@@ -1,3 +1,3 @@
-# Required by reqwest's HTTP/3 feature.
+# required by reqwest's HTTP/3 feature.
 [build]
 rustflags = ["--cfg", "reqwest_unstable"]

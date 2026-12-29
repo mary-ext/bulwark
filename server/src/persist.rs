@@ -1,4 +1,4 @@
-//! Background writers, retention, and snapshots.
+//! background writers, retention, and snapshots.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use tokio::sync::mpsc::Receiver;
 
 use crate::store::QueryStore;
 
-/// Query-log backpressure bound.
+/// query-log backpressure bound.
 pub const QUERYLOG_CHANNEL_CAP: usize = 512;
 
 fn now_ms() -> i64 {
@@ -20,7 +20,7 @@ fn now_ms() -> i64 {
 		.unwrap_or(0)
 }
 
-/// Spawn the background writer that batches new log entries into the store.
+/// spawn the background writer that batches new log entries into the store.
 pub fn spawn_querylog_writer(
 	store: Arc<QueryStore>,
 	mut rx: Receiver<QueryLogEntry>,
@@ -44,7 +44,7 @@ pub fn spawn_querylog_writer(
 	})
 }
 
-/// Periodically delete query-log entries older than the retention window.
+/// periodically delete query-log entries older than the retention window.
 pub fn spawn_querylog_pruner(
 	store: Arc<QueryStore>,
 	config: Arc<tokio::sync::RwLock<bulwark_config::Config>>,
@@ -68,7 +68,7 @@ pub fn spawn_querylog_pruner(
 	})
 }
 
-/// Restores persisted statistics and cache counters.
+/// restores persisted statistics and cache counters.
 pub fn load_stats(path: &Path, engine: &Engine) {
 	if let Ok(text) = std::fs::read_to_string(path) {
 		let cache_counters = engine.stats().import(&text);
@@ -76,7 +76,7 @@ pub fn load_stats(path: &Path, engine: &Engine) {
 	}
 }
 
-/// Periodically snapshot statistics to disk.
+/// periodically snapshot statistics to disk.
 pub fn spawn_stats_snapshotter(
 	engine: Arc<Engine>,
 	path: PathBuf,
@@ -97,7 +97,7 @@ pub fn spawn_stats_snapshotter(
 	})
 }
 
-/// Write the current stats snapshot synchronously (used on shutdown).
+/// write the current stats snapshot synchronously (used on shutdown).
 pub fn snapshot_stats_now(engine: &Engine, path: &Path) {
 	let json = engine.stats().export(engine.cache().counters());
 	let tmp = path.with_extension("json.tmp");
@@ -109,7 +109,7 @@ pub fn snapshot_stats_now(engine: &Engine, path: &Path) {
 /// DNS cache snapshot cadence.
 const CACHE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(300);
 
-/// Restores a cache snapshot after cache configuration is applied.
+/// restores a cache snapshot after cache configuration is applied.
 pub fn load_cache(path: &Path, engine: &Engine) {
 	let Ok(blob) = std::fs::read(path) else {
 		return; // no snapshot yet (or unreadable) — start cold.
@@ -120,7 +120,7 @@ pub fn load_cache(path: &Path, engine: &Engine) {
 	}
 }
 
-/// Atomically writes a snapshot unless caching is disabled.
+/// atomically writes a snapshot unless caching is disabled.
 fn snapshot_cache_to(engine: &Engine, path: &Path) {
 	if !engine.cache().is_enabled() {
 		return;
@@ -132,7 +132,7 @@ fn snapshot_cache_to(engine: &Engine, path: &Path) {
 	}
 }
 
-/// Periodically snapshot the DNS cache to disk.
+/// periodically snapshot the DNS cache to disk.
 pub fn spawn_cache_snapshotter(engine: Arc<Engine>, path: PathBuf) -> tokio::task::JoinHandle<()> {
 	tokio::spawn(async move {
 		let mut tick = tokio::time::interval(CACHE_SNAPSHOT_INTERVAL);
@@ -144,7 +144,7 @@ pub fn spawn_cache_snapshotter(engine: Arc<Engine>, path: PathBuf) -> tokio::tas
 	})
 }
 
-/// Write the current cache snapshot synchronously (used on shutdown).
+/// write the current cache snapshot synchronously (used on shutdown).
 pub fn snapshot_cache_now(engine: &Engine, path: &Path) {
 	snapshot_cache_to(engine, path);
 }

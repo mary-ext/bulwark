@@ -3,7 +3,7 @@
 /// OPT fields at the TTL offset must not be patched.
 const TYPE_OPT: u16 = 41;
 
-/// Returns the offset after a DNS name without following pointers.
+/// returns the offset after a DNS name without following pointers.
 fn skip_name(buf: &[u8], mut pos: usize) -> Option<usize> {
 	loop {
 		let b = *buf.get(pos)?;
@@ -16,7 +16,7 @@ fn skip_name(buf: &[u8], mut pos: usize) -> Option<usize> {
 	}
 }
 
-/// Finds resource-record TTL offsets, excluding OPT.
+/// finds resource-record TTL offsets, excluding OPT.
 pub fn scan_ttl_offsets(buf: &[u8]) -> Option<Vec<u32>> {
 	if buf.len() < 12 {
 		return None;
@@ -56,7 +56,7 @@ pub fn scan_ttl_offsets(buf: &[u8]) -> Option<Vec<u32>> {
 	Some(offsets)
 }
 
-/// Patches a response transaction id and TTLs.
+/// patches a response transaction id and TTLs.
 pub fn patch(buf: &mut [u8], id: u16, ttl: u32, ttl_offsets: &[u32]) {
 	if buf.len() >= 2 {
 		buf[0..2].copy_from_slice(&id.to_be_bytes());
@@ -70,24 +70,24 @@ pub fn patch(buf: &mut [u8], id: u16, ttl: u32, ttl_offsets: &[u32]) {
 	}
 }
 
-/// Query fields parsed without allocating a `Message`.
+/// query fields parsed without allocating a `Message`.
 #[derive(Debug, Clone)]
 pub struct ParsedQuery {
 	pub id: u16,
 	pub recursion_desired: bool,
 	pub checking_disabled: bool,
 	pub opcode: u8,
-	/// Dot-terminated question name in its wire case.
+	/// dot-terminated question name in its wire case.
 	pub qname: String,
 	pub qtype: u16,
 	pub qclass: u16,
-	/// Advertised EDNS UDP payload size, if the query carries an OPT record.
+	/// advertised EDNS UDP payload size, if the query carries an OPT record.
 	pub edns_payload: Option<u16>,
 	/// EDNS DO (DNSSEC OK) bit.
 	pub dnssec_ok: bool,
 }
 
-/// Reads a question name when it can match hickory's ASCII representation.
+/// reads a question name when it can match hickory's ASCII representation.
 fn read_question_name(buf: &[u8], start: usize) -> Option<(String, usize)> {
 	let mut name = String::new();
 	let mut pos = start;
@@ -107,7 +107,7 @@ fn read_question_name(buf: &[u8], start: usize) -> Option<(String, usize)> {
 				let lstart = pos + 1;
 				let lend = lstart.checked_add(b as usize)?;
 				for (j, &c) in buf.get(lstart..lend)?.iter().enumerate() {
-					// Accept only bytes hickory emits without escaping.
+					// accept only bytes hickory emits without escaping.
 					let is_first = j == 0;
 					let safe = c.is_ascii_alphanumeric()
 						|| c == b'_' || (c == b'-' && !is_first)
@@ -125,13 +125,13 @@ fn read_question_name(buf: &[u8], start: usize) -> Option<(String, usize)> {
 	}
 }
 
-/// Parses a strict subset of DNS queries for the hot path.
+/// parses a strict subset of DNS queries for the hot path.
 pub fn parse_query(buf: &[u8]) -> Option<ParsedQuery> {
 	if buf.len() < 12 {
 		return None;
 	}
 	let id = u16::from_be_bytes([buf[0], buf[1]]);
-	// Header flag bytes: b2 = QR|Opcode(4)|AA|TC|RD, b3 = RA|Z|AD|CD|RCODE(4).
+	// header flag bytes: b2 = QR|Opcode(4)|AA|TC|RD, b3 = RA|Z|AD|CD|RCODE(4).
 	let b2 = buf[2];
 	let recursion_desired = b2 & 0x01 != 0;
 	let opcode = (b2 >> 3) & 0x0F;
@@ -152,7 +152,7 @@ pub fn parse_query(buf: &[u8]) -> Option<ParsedQuery> {
 	let qclass = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]);
 	pos += 4;
 
-	// Match hickory's single-additional-OPT constraint.
+	// match hickory's single-additional-OPT constraint.
 	let mut edns_payload = None;
 	let mut dnssec_ok = false;
 	let additional_start = an.checked_add(ns)?;
@@ -445,7 +445,7 @@ mod tests {
 		let mut q = vec![1, b'a', 4];
 		q.extend_from_slice(b"test");
 		q.push(0);
-		q.extend_from_slice(&[0, 1, 0, 1]); // A, IN
+		q.extend_from_slice(&[0, 1, 0, 1]); // a, IN
 		q
 	}
 

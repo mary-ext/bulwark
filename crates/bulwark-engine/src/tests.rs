@@ -1,4 +1,4 @@
-//! Engine integration tests: full pipeline (filter → cache → upstream) against
+//! engine integration tests: full pipeline (filter → cache → upstream) against
 //! an in-process mock UDP upstream.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

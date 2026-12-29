@@ -28,7 +28,7 @@ pub enum ApiError {
 	Internal(String),
 }
 
-/// Error body returned for any non-2xx response.
+/// error body returned for any non-2xx response.
 #[derive(Serialize, ToSchema)]
 pub struct ErrorResponse {
 	pub error: String,
@@ -52,7 +52,7 @@ fn internal(e: impl std::fmt::Display) -> ApiError {
 	ApiError::Internal(e.to_string())
 }
 
-/// Generic success acknowledgement: `{ "ok": true }`.
+/// generic success acknowledgement: `{ "ok": true }`.
 #[derive(Serialize, ToSchema)]
 pub struct OkResponse {
 	pub ok: bool,
@@ -64,7 +64,7 @@ impl OkResponse {
 	}
 }
 
-/// Build the full API + middleware router.
+/// build the full API + middleware router.
 pub fn router(state: AppState) -> Router {
 	let public = Router::new()
 		.route("/api/status", get(status))
@@ -106,7 +106,7 @@ pub fn router(state: AppState) -> Router {
 		.with_state(state)
 }
 
-/// Rejects unsafe cross-origin browser requests.
+/// rejects unsafe cross-origin browser requests.
 ///
 /// `Sec-Fetch-Site` takes precedence; otherwise `Origin` must match `Host`.
 async fn cross_origin_protection(
@@ -132,7 +132,7 @@ async fn cross_origin_protection(
 	}
 }
 
-/// Accepts missing origins and origins matching `Host`.
+/// accepts missing origins and origins matching `Host`.
 fn origin_matches_host(headers: &HeaderMap) -> bool {
 	let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
 		return true;
@@ -150,7 +150,7 @@ fn cookie_token(headers: &HeaderMap) -> Option<String> {
 	})
 }
 
-/// Middleware that rejects requests without a valid session.
+/// middleware that rejects requests without a valid session.
 async fn require_auth(
 	State(state): State<AppState>,
 	headers: HeaderMap,
@@ -179,12 +179,12 @@ pub struct Credentials {
 	pub password: String,
 }
 
-/// Setup/auth status and basic server info.
+/// setup/auth status and basic server info.
 #[derive(Serialize, ToSchema)]
 pub struct StatusResponse {
-	/// Whether the initial admin account still needs to be created.
+	/// whether the initial admin account still needs to be created.
 	pub setup_needed: bool,
-	/// Whether the current request carries a valid session.
+	/// whether the current request carries a valid session.
 	pub authed: bool,
 	pub version: String,
 	/// DNS listen addresses (host:port).
@@ -222,7 +222,7 @@ fn session_cookie(token: &str, secure: bool) -> String {
 	c
 }
 
-/// Detects HTTPS from `X-Forwarded-Proto` for cookie security flags.
+/// detects HTTPS from `X-Forwarded-Proto` for cookie security flags.
 fn is_https(headers: &HeaderMap) -> bool {
 	headers
 		.get("x-forwarded-proto")
@@ -379,7 +379,7 @@ pub async fn put_cache(
 	Ok(OkResponse::ok())
 }
 
-/// The subset of filtering settings editable from the Settings page (the lists
+/// the subset of filtering settings editable from the Settings page (the lists
 /// and custom rules have their own endpoints).
 #[derive(Deserialize, ToSchema)]
 pub struct FilteringSettings {
@@ -415,7 +415,7 @@ pub async fn put_filtering(
 	Ok(OkResponse::ok())
 }
 
-/// Response for server-config updates: bind changes only take effect on restart.
+/// response for server-config updates: bind changes only take effect on restart.
 #[derive(Serialize, ToSchema)]
 pub struct ServerUpdateResponse {
 	pub ok: bool,
@@ -503,7 +503,7 @@ pub async fn put_privacy(
 	Ok(OkResponse::ok())
 }
 
-/// The filtering overview: lists, custom rules, and current mode.
+/// the filtering overview: lists, custom rules, and current mode.
 #[derive(Serialize, ToSchema)]
 pub struct FiltersResponse {
 	pub lists: Vec<FilterListConfig>,
@@ -554,16 +554,16 @@ pub async fn put_custom_rules(
 
 #[derive(Deserialize, ToSchema)]
 pub struct AddRule {
-	/// A single rule line to append to the custom rules, e.g. `@@||example.com^`
-	/// or `||ads.example.com^`. Used by the query-log "allow/block" actions.
+	/// a single rule line to append to the custom rules, e.g. `@@||example.com^`
+	/// or `||ads.example.com^`. used by the query-log "allow/block" actions.
 	pub rule: String,
 }
 
-/// Result of appending a single custom rule.
+/// result of appending a single custom rule.
 #[derive(Serialize, ToSchema)]
 pub struct AddRuleResponse {
 	pub ok: bool,
-	/// The (trimmed) rule that was processed.
+	/// the (trimmed) rule that was processed.
 	pub rule: String,
 	/// `false` when the rule already existed (the append was a no-op).
 	pub added: bool,
@@ -610,7 +610,7 @@ pub struct NewList {
 	pub url: Option<String>,
 	#[serde(default = "default_true")]
 	pub enabled: bool,
-	/// Optional inline content (when no URL is given).
+	/// optional inline content (when no URL is given).
 	#[serde(default)]
 	pub content: Option<String>,
 }
@@ -619,15 +619,15 @@ fn default_true() -> bool {
 	true
 }
 
-/// Result of creating a filter list.
+/// result of creating a filter list.
 #[derive(Serialize, ToSchema)]
 pub struct AddListResponse {
 	pub ok: bool,
-	/// The id assigned to the new list.
+	/// the id assigned to the new list.
 	pub id: u32,
 }
 
-/// Fetch a remote filter list's text.
+/// fetch a remote filter list's text.
 async fn fetch_list(url: &str) -> Result<String, ApiError> {
 	let client = reqwest::Client::builder()
 		.user_agent("bulwark")
@@ -661,7 +661,7 @@ pub async fn add_list(
 	State(state): State<AppState>,
 	Json(body): Json<NewList>,
 ) -> ApiResult<Json<AddListResponse>> {
-	// Do not hold the update lock during network I/O.
+	// do not hold the update lock during network I/O.
 	let text = if let Some(url) = &body.url {
 		fetch_list(url).await?
 	} else {
@@ -669,7 +669,7 @@ pub async fn add_list(
 	};
 
 	let (mut cfg, _update) = state.begin_update().await;
-	// Allocate IDs under the update lock.
+	// allocate IDs under the update lock.
 	let id = cfg.next_list_id();
 	write_list_text(&state.paths, id, &text).map_err(internal)?;
 	cfg.filtering.lists.push(FilterListConfig {
@@ -796,21 +796,21 @@ pub struct CheckRequest {
 	pub qtype: Option<String>,
 }
 
-/// The filtering verdict for a domain probe.
+/// the filtering verdict for a domain probe.
 #[derive(Serialize, ToSchema)]
 pub struct CheckResponse {
-	/// One of `allow`, `block`, or `rewrite`.
+	/// one of `allow`, `block`, or `rewrite`.
 	pub action: String,
-	/// The matching rule text, if any.
+	/// the matching rule text, if any.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub rule: Option<String>,
-	/// The filter list responsible, present whenever a rule matched
+	/// the filter list responsible, present whenever a rule matched
 	/// (`Custom rules` for user-written rules).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub list_name: Option<String>,
 }
 
-/// Maps list IDs to display names; ID 0 is custom rules.
+/// maps list IDs to display names; ID 0 is custom rules.
 fn list_names(cfg: &Config) -> std::collections::HashMap<u32, String> {
 	let mut m: std::collections::HashMap<u32, String> = cfg
 		.filtering
@@ -871,7 +871,7 @@ pub async fn get_clients(State(state): State<AppState>) -> Json<Vec<ClientConfig
 	Json(cfg.clients.clone())
 }
 
-/// Editable fields of a client. The `id` is server-assigned and never part of
+/// editable fields of a client. the `id` is server-assigned and never part of
 /// the request body — it's allocated on create and taken from the path on update.
 #[derive(Deserialize, ToSchema)]
 pub struct ClientInput {
@@ -884,7 +884,7 @@ pub struct ClientInput {
 	pub filtering_enabled: bool,
 }
 
-/// A random hex id not already in use by an existing client.
+/// a random hex id not already in use by an existing client.
 fn new_client_id(existing: &[ClientConfig]) -> String {
 	use rand::RngCore;
 	loop {
@@ -988,7 +988,7 @@ pub async fn delete_client(
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct TopQuery {
-	/// How many entries to include in each top-N list.
+	/// how many entries to include in each top-N list.
 	#[serde(default = "default_top")]
 	pub top: usize,
 }
@@ -1029,13 +1029,13 @@ pub async fn reset_stats(State(state): State<AppState>) -> Json<OkResponse> {
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct LogQuery {
-	/// Case-insensitive substring match on the question name.
+	/// case-insensitive substring match on the question name.
 	#[serde(default)]
 	pub search: Option<String>,
-	/// Match a specific client (IP or name).
+	/// match a specific client (IP or name).
 	#[serde(default)]
 	pub client: Option<String>,
-	/// Only return blocked entries.
+	/// only return blocked entries.
 	#[serde(default)]
 	pub blocked_only: bool,
 	#[serde(default)]
@@ -1121,7 +1121,7 @@ pub struct TestUpstream {
 	pub spec: String,
 }
 
-/// The result of a one-off upstream connectivity test.
+/// the result of a one-off upstream connectivity test.
 #[derive(Serialize, ToSchema)]
 pub struct TestResult {
 	pub ok: bool,

@@ -58,7 +58,7 @@ impl DoqTransport {
 			.await
 	}
 
-	/// Get a live connection, dialing if necessary.
+	/// get a live connection, dialing if necessary.
 	async fn connection(&self) -> Result<Connection> {
 		let mut guard = self.conn.lock().await;
 		if let Some(conn) = guard.as_ref() {

@@ -1,6 +1,6 @@
-//! Upstream transport benchmark and profiler.
+//! upstream transport benchmark and profiler.
 //!
-//! Run with `cargo run --release --example bench_transports -p bulwark`.
+//! run with `cargo run --release --example bench_transports -p bulwark`.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;

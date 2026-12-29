@@ -1,6 +1,6 @@
 //! DNS filtering for hosts files and AdGuard rules.
 //!
-//! # Overview
+//! # overview
 //!
 //! ```
 //! use bulwark_filter::{compile_one, ClientInfo, Verdict};

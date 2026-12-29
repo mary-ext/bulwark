@@ -43,21 +43,21 @@ rand.workspace = true
 humantime.workspace = true
 turso.workspace = true
 mime_guess = "2"
-# Server allocator.
+# server allocator.
 tikv-jemallocator = "0.6"
 tikv-jemalloc-ctl = "0.6"
 
 [dev-dependencies]
-# Local TLS roots for benchmarks and tests.
+# local TLS roots for benchmarks and tests.
 bulwark-upstream = { workspace = true, features = ["test-trust-roots"] }
-# Mock certificates.
+# mock certificates.
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
-# Mock TLS and QUIC servers.
+# mock TLS and QUIC servers.
 rustls.workspace = true
 rustls-pki-types.workspace = true
 tokio-rustls.workspace = true
 quinn.workspace = true
-# Mock DoH servers.
+# mock DoH servers.
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 http-body-util = "0.1"

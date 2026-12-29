@@ -1,4 +1,4 @@
-//! Client identification by IP or CIDR.
+//! client identification by IP or CIDR.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -14,18 +14,18 @@ struct ClientEntry {
 	filtering_enabled: bool,
 }
 
-/// Client settings resolved for a request.
+/// client settings resolved for a request.
 #[derive(Debug, Clone)]
 pub struct ResolvedClient {
 	pub ip: IpAddr,
-	/// Friendly name, if the IP matched a configured client.
+	/// friendly name, if the IP matched a configured client.
 	pub name: Option<Arc<str>>,
 	pub tags: Arc<[String]>,
 	pub filtering_enabled: bool,
 }
 
 impl ResolvedClient {
-	/// Returns the configured name or IP address.
+	/// returns the configured name or IP address.
 	pub fn label(&self) -> String {
 		match &self.name {
 			Some(name) => name.to_string(),
@@ -34,17 +34,17 @@ impl ResolvedClient {
 	}
 }
 
-/// Matches source IPs to client configuration.
+/// matches source IPs to client configuration.
 #[derive(Default)]
 pub struct ClientMatcher {
-	/// Exact `/32` and `/128` matches.
+	/// exact `/32` and `/128` matches.
 	hosts: HashMap<IpAddr, usize>,
 	entries: Vec<ClientEntry>,
 	empty_tags: Arc<[String]>,
 }
 
 impl ClientMatcher {
-	/// Build from configured clients. Invalid id strings are skipped.
+	/// build from configured clients. invalid id strings are skipped.
 	pub fn build(clients: &[ClientConfig]) -> Self {
 		let mut entries = Vec::new();
 		let mut hosts: HashMap<IpAddr, usize> = HashMap::new();
@@ -72,7 +72,7 @@ impl ClientMatcher {
 		}
 	}
 
-	/// Finds the longest-prefix CIDR match; config order breaks ties.
+	/// finds the longest-prefix CIDR match; config order breaks ties.
 	fn best_match(&self, ip: IpAddr) -> Option<&ClientEntry> {
 		if let Some(&idx) = self.hosts.get(&ip) {
 			return Some(&self.entries[idx]);
@@ -94,7 +94,7 @@ impl ClientMatcher {
 		best.map(|(_, e)| e)
 	}
 
-	/// Identify the client behind `ip`. Unknown IPs resolve to an unnamed client
+	/// identify the client behind `ip`. unknown IPs resolve to an unnamed client
 	/// with filtering enabled.
 	pub fn identify(&self, ip: IpAddr) -> ResolvedClient {
 		match self.best_match(ip) {
@@ -113,12 +113,12 @@ impl ClientMatcher {
 		}
 	}
 
-	/// Returns the configured name for an IP.
+	/// returns the configured name for an IP.
 	pub fn name_for(&self, ip: IpAddr) -> Option<&str> {
 		self.best_match(ip).map(|e| e.name.as_ref())
 	}
 
-	/// Returns the configured name for a stored IP string.
+	/// returns the configured name for a stored IP string.
 	pub fn name_for_str(&self, ip: &str) -> Option<&str> {
 		ip.parse::<IpAddr>().ok().and_then(|ip| self.name_for(ip))
 	}

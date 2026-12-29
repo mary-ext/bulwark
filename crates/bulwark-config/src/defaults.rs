@@ -1,4 +1,4 @@
-//! Serde default helpers.
+//! serde default helpers.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 

@@ -6,10 +6,10 @@ Cargo.lock.orig
 # Node / web
 node_modules/
 .vite/
-# Generated web bundle.
+# generated web bundle.
 web/dist/
 
-# Editor / OS
+# editor / OS
 .DS_Store
 *.swp
 .idea/
@@ -20,5 +20,5 @@ web/dist/
 *.log
 config.local.yaml
 
-# Research stuff
+# research stuff
 /.research/

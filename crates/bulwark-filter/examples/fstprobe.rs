@@ -1,6 +1,6 @@
 //! FST domain-index size and throughput experiment.
 //!
-//! Run with `LISTS=a.txt[,b.txt] cargo run --release --example fstprobe -p bulwark-filter [ITERS]`.
+//! run with `LISTS=a.txt[,b.txt] cargo run --release --example fstprobe -p bulwark-filter [ITERS]`.
 
 use std::collections::HashMap;
 use std::hint::black_box;

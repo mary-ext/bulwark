@@ -1,4 +1,4 @@
-//! Application state and configuration application.
+//! application state and configuration application.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,13 +17,13 @@ use tokio::sync::RwLock;
 
 use crate::auth::SessionSigner;
 
-/// Filesystem layout under the data directory.
+/// filesystem layout under the data directory.
 #[derive(Debug, Clone)]
 pub struct Paths {
 	pub data_dir: PathBuf,
 	pub config: PathBuf,
 	pub lists_dir: PathBuf,
-	/// Disk-backed query-log database (SQLite via Turso).
+	/// disk-backed query-log database (SQLite via Turso).
 	pub querylog_db: PathBuf,
 	pub stats: PathBuf,
 	/// DNS cache snapshot, restored on startup to warm the cache (see
@@ -48,21 +48,21 @@ impl Paths {
 	}
 }
 
-/// Application state shared by all HTTP handlers.
+/// application state shared by all HTTP handlers.
 #[derive(Clone)]
 pub struct AppState {
 	pub engine: Arc<Engine>,
 	pub config: Arc<RwLock<Config>>,
 	pub paths: Arc<Paths>,
 	pub sessions: Arc<SessionSigner>,
-	/// Disk-backed query log.
+	/// disk-backed query log.
 	pub store: Arc<crate::store::QueryStore>,
-	/// Serializes configuration read-modify-write operations.
+	/// serializes configuration read-modify-write operations.
 	pub update_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
-	/// Starts a serialized configuration update.
+	/// starts a serialized configuration update.
 	pub async fn begin_update(&self) -> (Config, tokio::sync::OwnedMutexGuard<()>) {
 		let guard = self.update_lock.clone().lock_owned().await;
 		let cfg = self.config.read().await.clone();
@@ -70,13 +70,13 @@ impl AppState {
 	}
 }
 
-/// Read a filter list's stored text (empty if it doesn't exist yet).
+/// read a filter list's stored text (empty if it doesn't exist yet).
 pub fn read_list_text(paths: &Paths, id: u32) -> String {
 	std::fs::read_to_string(paths.list_file(id)).unwrap_or_default()
 }
 
-/// Compile the filter engine from custom rules + enabled lists on disk.
-/// Returns the engine plus per-list rule counts (list_id → rule count).
+/// compile the filter engine from custom rules + enabled lists on disk.
+/// returns the engine plus per-list rule counts (list_id → rule count).
 pub fn compile_filters(
 	cfg: &Config,
 	paths: &Paths,
@@ -94,7 +94,7 @@ pub fn compile_filters(
 	(engine, counts)
 }
 
-/// Builds the enabled upstream pool, preserving compatible prior health.
+/// builds the enabled upstream pool, preserving compatible prior health.
 pub async fn build_pool(cfg: &Config, prev: Option<&UpstreamPool>) -> anyhow::Result<UpstreamPool> {
 	let entries: Vec<PoolEntry> = cfg
 		.upstreams
@@ -119,7 +119,7 @@ pub async fn build_pool(cfg: &Config, prev: Option<&UpstreamPool>) -> anyhow::Re
 	Ok(pool)
 }
 
-/// Builds engine state, optionally preserving prior pool health.
+/// builds engine state, optionally preserving prior pool health.
 pub async fn build_engine_state(
 	cfg: &Config,
 	paths: &Paths,
@@ -140,7 +140,7 @@ pub async fn build_engine_state(
 	})
 }
 
-/// Build the engine + cache/log/stats at startup from config.
+/// build the engine + cache/log/stats at startup from config.
 pub async fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Engine>> {
 	let state = build_engine_state(cfg, paths, None).await?;
 	let cache = Arc::new(DnsCache::new(
@@ -169,7 +169,7 @@ pub async fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Eng
 	Ok(Engine::new(state, cache, log, stats))
 }
 
-/// Validate, persist, and hot-apply a new configuration.
+/// validate, persist, and hot-apply a new configuration.
 pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Result<()> {
 	new_cfg.upstreams.normalize();
 	new_cfg.validate().context("config validation")?;
@@ -181,7 +181,7 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 		}
 	}
 
-	// Build and persist before changing live state.
+	// build and persist before changing live state.
 	let engine_state = {
 		let prev_pool = state.engine.pool();
 		build_engine_state(&new_cfg, &state.paths, Some(prev_pool.as_ref())).await?
@@ -214,19 +214,19 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 	Ok(())
 }
 
-/// Ensure the data directory and lists subdirectory exist.
+/// ensure the data directory and lists subdirectory exist.
 pub fn ensure_dirs(paths: &Paths) -> anyhow::Result<()> {
 	std::fs::create_dir_all(&paths.data_dir)
 		.with_context(|| format!("creating data dir {}", paths.data_dir.display()))?;
 	std::fs::create_dir_all(&paths.lists_dir)
 		.with_context(|| format!("creating lists dir {}", paths.lists_dir.display()))?;
-	// Protect stored credentials and query history.
+	// protect stored credentials and query history.
 	restrict_to_owner(&paths.data_dir);
 	restrict_to_owner(&paths.lists_dir);
 	Ok(())
 }
 
-/// Set `0700` (owner-only) on a directory. No-op on non-Unix; best-effort.
+/// set `0700` (owner-only) on a directory. no-op on non-Unix; best-effort.
 #[cfg(unix)]
 fn restrict_to_owner(path: &std::path::Path) {
 	use std::os::unix::fs::PermissionsExt;
@@ -235,7 +235,7 @@ fn restrict_to_owner(path: &std::path::Path) {
 #[cfg(not(unix))]
 fn restrict_to_owner(_path: &std::path::Path) {}
 
-/// Resolve an env-or-default socket override, for testing on non-privileged
+/// resolve an env-or-default socket override, for testing on non-privileged
 /// ports without editing config.
 pub fn apply_env_overrides(cfg: &mut Config) {
 	if let Ok(v) = std::env::var("BULWARK_DNS_BIND") {
@@ -250,7 +250,7 @@ pub fn apply_env_overrides(cfg: &mut Config) {
 	}
 }
 
-/// Helper used by the lists API to write list text to disk.
+/// helper used by the lists API to write list text to disk.
 pub fn write_list_text(paths: &Paths, id: u32, text: &str) -> std::io::Result<()> {
 	std::fs::write(paths.list_file(id), text)
 }

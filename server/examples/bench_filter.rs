@@ -1,6 +1,6 @@
-//! Large filter-engine microbenchmark.
+//! large filter-engine microbenchmark.
 //!
-//! Run with: `cargo run --release --example bench_filter -p bulwark`
+//! run with: `cargo run --release --example bench_filter -p bulwark`
 
 use std::time::Instant;
 

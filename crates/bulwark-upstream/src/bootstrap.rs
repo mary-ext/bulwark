@@ -22,14 +22,14 @@ struct Entry {
 	at: Instant,
 }
 
-/// Resolves hostnames through bootstrap servers with a short cache.
+/// resolves hostnames through bootstrap servers with a short cache.
 pub struct Bootstrap {
 	servers: Vec<SocketAddr>,
 	cache: Mutex<HashMap<String, Entry>>,
 }
 
 impl Bootstrap {
-	/// Create with the given bootstrap servers (e.g. `1.1.1.1:53`). Falls back
+	/// create with the given bootstrap servers (e.g. `1.1.1.1:53`). falls back
 	/// to Cloudflare + Google if the list is empty.
 	pub fn new(mut servers: Vec<SocketAddr>) -> Self {
 		if servers.is_empty() {
@@ -41,7 +41,7 @@ impl Bootstrap {
 		}
 	}
 
-	/// Resolve `host` to one or more IP addresses. IP literals are returned
+	/// resolve `host` to one or more IP addresses. IP literals are returned
 	/// as-is.
 	pub async fn resolve(&self, host: &str) -> Result<Vec<IpAddr>> {
 		if let Ok(ip) = host.parse::<IpAddr>() {
@@ -82,7 +82,7 @@ impl Bootstrap {
 	}
 
 	async fn lookup(&self, host: &str, rtype: RecordType) -> Result<Vec<IpAddr>> {
-		// Echoed response questions are fully qualified.
+		// echoed response questions are fully qualified.
 		let mut name = Name::from_str(host).map_err(|e| UpstreamError::Proto(e.to_string()))?;
 		name.set_fqdn(true);
 		let mut msg = Message::new(rand::rng().random(), MessageType::Query, OpCode::Query);
@@ -120,5 +120,5 @@ fn extract_ips(msg: &Message) -> Vec<IpAddr> {
 		.collect()
 }
 
-/// Shared bootstrap handle.
+/// shared bootstrap handle.
 pub type SharedBootstrap = Arc<Bootstrap>;

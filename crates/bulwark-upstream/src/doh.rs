@@ -15,31 +15,31 @@ use crate::transport::{decode, encode, matches_query, Transport, UPSTREAM_IDLE_T
 
 const DNS_MESSAGE: &str = "application/dns-message";
 
-/// Maximum buffered DoH response size.
+/// maximum buffered DoH response size.
 const MAX_DOH_BODY: usize = 64 * 1024;
 
-/// Lifetime of bootstrap-pinned addresses.
+/// lifetime of bootstrap-pinned addresses.
 const DOH_PIN_TTL: Duration = Duration::from_secs(300);
 
-/// Default Alt-Svc lifetime when the advertisement omits `ma=` (RFC 7838 §3.1).
+/// default Alt-Svc lifetime when the advertisement omits `ma=` (RFC 7838 §3.1).
 const DEFAULT_ALT_SVC_MA: Duration = Duration::from_secs(86_400);
 
-/// What an `Alt-Svc` response header tells us about HTTP/3 availability.
+/// what an `Alt-Svc` response header tells us about HTTP/3 availability.
 #[derive(Debug, PartialEq, Eq)]
 enum AltSvcH3 {
-	/// An `h3` (or `h3-NN`) alternative is offered, valid for this duration.
+	/// an `h3` (or `h3-NN`) alternative is offered, valid for this duration.
 	Found(Duration),
 	/// `Alt-Svc: clear` — drop any cached alternative.
 	Clear,
-	/// No HTTP/3 information; leave the cache untouched.
+	/// no HTTP/3 information; leave the cache untouched.
 	Absent,
 }
 
 /// HTTP/3 strategy for a DoH upstream.
 enum H3Mode {
-	/// Pinned to HTTP/3 (`force_http3`): no Alt-Svc discovery, no fallback.
+	/// pinned to HTTP/3 (`force_http3`): no Alt-Svc discovery, no fallback.
 	Forced,
-	/// Negotiated: when an advertised HTTP/3 alternative stops being trusted.
+	/// negotiated: when an advertised HTTP/3 alternative stops being trusted.
 	/// `None` means we have no current advertisement and should use h1/h2.
 	Auto { until: Mutex<Option<Instant>> },
 }
@@ -48,11 +48,11 @@ pub struct DohTransport {
 	spec: UpstreamSpec,
 	bootstrap: SharedBootstrap,
 	url: String,
-	/// Bootstrap-pinned upstream addresses.
+	/// bootstrap-pinned upstream addresses.
 	ips: Mutex<Option<(Instant, Vec<IpAddr>)>>,
 	/// HTTP/1.1 and HTTP/2 client.
 	client_h12: Mutex<Option<(Instant, reqwest::Client)>>,
-	/// Lazy HTTP/3-only client.
+	/// lazy HTTP/3-only client.
 	client_h3: Mutex<Option<(Instant, reqwest::Client)>>,
 	h3: H3Mode,
 	desc: String,
@@ -80,7 +80,7 @@ impl DohTransport {
 		}
 	}
 
-	/// Returns cached bootstrap addresses or refreshes them.
+	/// returns cached bootstrap addresses or refreshes them.
 	async fn ips(&self) -> Result<Vec<IpAddr>> {
 		if let Some((at, ips)) = self.ips.lock().as_ref() {
 			if at.elapsed() < DOH_PIN_TTL {
@@ -104,7 +104,7 @@ impl DohTransport {
 		} else {
 			builder = builder.http2_keep_alive_interval(Duration::from_secs(30));
 		}
-		// Preserve all bootstrap addresses for cross-family fallback.
+		// preserve all bootstrap addresses for cross-family fallback.
 		let addrs: Vec<SocketAddr> = ips
 			.iter()
 			.map(|ip| SocketAddr::new(*ip, self.spec.port))
@@ -145,7 +145,7 @@ impl DohTransport {
 		Ok(client)
 	}
 
-	/// Whether an advertised HTTP/3 alternative is still fresh.
+	/// whether an advertised HTTP/3 alternative is still fresh.
 	fn h3_fresh(&self) -> bool {
 		match &self.h3 {
 			H3Mode::Auto { until } => matches!(*until.lock(), Some(t) if t > Instant::now()),
@@ -153,7 +153,7 @@ impl DohTransport {
 		}
 	}
 
-	/// Updates the learned HTTP/3 alternative.
+	/// updates the learned HTTP/3 alternative.
 	fn learn_alt_svc(&self, decision: AltSvcH3) {
 		let H3Mode::Auto { until } = &self.h3 else {
 			return;
@@ -196,7 +196,7 @@ impl DohTransport {
 			.await
 	}
 
-	/// Sends one DoH request and optionally learns Alt-Svc.
+	/// sends one DoH request and optionally learns Alt-Svc.
 	async fn exchange(
 		&self,
 		client: &reqwest::Client,
@@ -233,7 +233,7 @@ impl DohTransport {
 			}
 		}
 
-		// Enforce the cap for declared and chunked bodies.
+		// enforce the cap for declared and chunked bodies.
 		if resp
 			.content_length()
 			.is_some_and(|n| n as usize > MAX_DOH_BODY)
@@ -262,7 +262,7 @@ impl DohTransport {
 	}
 }
 
-/// Parses an HTTP/3 alternative from an Alt-Svc header.
+/// parses an HTTP/3 alternative from an Alt-Svc header.
 fn parse_alt_svc_h3(value: &str) -> AltSvcH3 {
 	let value = value.trim();
 	if value.eq_ignore_ascii_case("clear") {

@@ -1,6 +1,6 @@
-//! Tokenization for wildcard and regex reverse indexing.
+//! tokenization for wildcard and regex reverse indexing.
 
-/// Minimum token length. Must be identical for pattern and query tokenization.
+/// minimum token length. must be identical for pattern and query tokenization.
 const MIN_TOKEN_LEN: usize = 3;
 
 #[inline]
@@ -18,7 +18,7 @@ fn fast_hash(s: &[u8]) -> u32 {
 	h
 }
 
-/// Writes deduplicated query-name token hashes into a reusable buffer.
+/// writes deduplicated query-name token hashes into a reusable buffer.
 pub fn tokenize_query_into(name: &str, tokens: &mut Vec<u32>) {
 	tokens.clear();
 	let bytes = name.as_bytes();
@@ -39,7 +39,7 @@ pub fn tokenize_query_into(name: &str, tokens: &mut Vec<u32>) {
 	tokens.dedup();
 }
 
-/// Returns deduplicated query-name token hashes.
+/// returns deduplicated query-name token hashes.
 pub fn tokenize_query(name: &str) -> Vec<u32> {
 	let mut tokens = Vec::new();
 	tokenize_query_into(name, &mut tokens);
@@ -52,7 +52,7 @@ fn push_run(tokens: &mut Vec<u32>, run: &[u8]) {
 	}
 }
 
-/// Streams query-name token hashes without allocating or deduplicating.
+/// streams query-name token hashes without allocating or deduplicating.
 #[inline]
 pub fn for_each_query_token(name: &str, mut f: impl FnMut(u32)) {
 	let bytes = name.as_bytes();
@@ -75,7 +75,7 @@ pub fn for_each_query_token(name: &str, mut f: impl FnMut(u32)) {
 	}
 }
 
-/// Returns hashes of guaranteed interior wildcard-pattern tokens.
+/// returns hashes of guaranteed interior wildcard-pattern tokens.
 pub fn tokenize_pattern_safe(body: &str) -> Vec<u32> {
 	let bytes = body.as_bytes();
 	let mut tokens = Vec::new();

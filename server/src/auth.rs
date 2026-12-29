@@ -13,7 +13,7 @@ use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Hash a plaintext password with Argon2id.
+/// hash a plaintext password with Argon2id.
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
 	let mut salt_bytes = [0u8; 16];
 	rand::rng().fill_bytes(&mut salt_bytes);
@@ -25,7 +25,7 @@ pub fn hash_password(password: &str) -> anyhow::Result<String> {
 	Ok(hash.to_string())
 }
 
-/// Verify a password against a stored Argon2 hash.
+/// verify a password against a stored Argon2 hash.
 pub fn verify_password(password: &str, hash: &str) -> bool {
 	match PasswordHash::new(hash) {
 		Ok(parsed) => Argon2::default()
@@ -35,38 +35,38 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 	}
 }
 
-/// Cookie name for the session token.
+/// cookie name for the session token.
 pub const SESSION_COOKIE: &str = "bw_session";
 
-/// Session lifetime before inactivity expires it.
+/// session lifetime before inactivity expires it.
 pub const SESSION_TTL_SECS: u64 = 14 * 24 * 3600;
 
-/// Generates a base64url-encoded signing secret.
+/// generates a base64url-encoded signing secret.
 pub fn generate_secret() -> String {
 	let mut bytes = [0u8; 32];
 	rand::rng().fill_bytes(&mut bytes);
 	B64.encode(bytes)
 }
 
-/// Fixed HS256 header; verification ignores token-supplied algorithms.
+/// fixed HS256 header; verification ignores token-supplied algorithms.
 const JWT_HEADER_B64: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"; // {"alg":"HS256","typ":"JWT"}
 
 #[derive(Serialize, Deserialize)]
 struct Claims {
-	/// Issued-at (unix seconds).
+	/// issued-at (unix seconds).
 	iat: u64,
-	/// Expiry (unix seconds).
+	/// expiry (unix seconds).
 	exp: u64,
 }
 
-/// Issues and verifies stateless HMAC-signed sessions.
+/// issues and verifies stateless HMAC-signed sessions.
 pub struct SessionSigner {
 	secret: Vec<u8>,
 	ttl: Duration,
 }
 
 impl SessionSigner {
-	/// Builds a signer from a base64url secret or its raw bytes.
+	/// builds a signer from a base64url secret or its raw bytes.
 	pub fn new(secret_b64: &str, ttl: Duration) -> Self {
 		let secret = B64
 			.decode(secret_b64)
@@ -81,7 +81,7 @@ impl SessionSigner {
 		B64.encode(mac.finalize().into_bytes())
 	}
 
-	/// Issue a new session token valid for `ttl`.
+	/// issue a new session token valid for `ttl`.
 	pub fn issue(&self) -> String {
 		let now = now_unix();
 		let claims = Claims {
@@ -94,12 +94,12 @@ impl SessionSigner {
 		format!("{signing_input}.{sig}")
 	}
 
-	/// Verify a token's signature, header, and expiry. Returns true if valid.
+	/// verify a token's signature, header, and expiry. returns true if valid.
 	pub fn verify(&self, token: &str) -> bool {
 		!matches!(self.check(token), SessionVerdict::Invalid)
 	}
 
-	/// Verifies a token and requests renewal after half its lifetime.
+	/// verifies a token and requests renewal after half its lifetime.
 	pub fn check(&self, token: &str) -> SessionVerdict {
 		let Some(claims) = self.verify_inner(token) else {
 			return SessionVerdict::Invalid;
@@ -114,7 +114,7 @@ impl SessionSigner {
 		}
 	}
 
-	/// Verifies the signature and header without checking expiry.
+	/// verifies the signature and header without checking expiry.
 	fn verify_inner(&self, token: &str) -> Option<Claims> {
 		let mut parts = token.splitn(4, '.');
 		let header = parts.next()?;
@@ -133,14 +133,14 @@ impl SessionSigner {
 	}
 }
 
-/// Outcome of verifying a session token.
+/// outcome of verifying a session token.
 #[derive(Debug, PartialEq, Eq)]
 pub enum SessionVerdict {
-	/// Missing, malformed, mis-signed, or expired.
+	/// missing, malformed, mis-signed, or expired.
 	Invalid,
-	/// Valid and still fresh — no action needed.
+	/// valid and still fresh — no action needed.
 	Valid,
-	/// Valid but past half its lifetime — caller should re-issue the cookie.
+	/// valid but past half its lifetime — caller should re-issue the cookie.
 	Refresh,
 }
 

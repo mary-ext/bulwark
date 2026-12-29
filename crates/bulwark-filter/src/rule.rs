@@ -1,4 +1,4 @@
-//! Filtering rule model.
+//! filtering rule model.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -6,33 +6,33 @@ use ipnet::IpNet;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-/// What a rule does when it matches.
+/// what a rule does when it matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-	/// Block the query (synthesize a blocked response).
+	/// block the query (synthesize a blocked response).
 	Block,
-	/// Allow / unblock the query (an `@@` exception).
+	/// allow / unblock the query (an `@@` exception).
 	Allow,
-	/// Rewrite the response (`$dnsrewrite=` or a hosts-file IP).
+	/// rewrite the response (`$dnsrewrite=` or a hosts-file IP).
 	Rewrite,
 }
 
-/// How a rule matches a query name.
+/// how a rule matches a query name.
 #[derive(Debug, Clone)]
 pub enum Pattern {
-	/// Matches the domain itself and any subdomain (`||example.org^` or a bare
+	/// matches the domain itself and any subdomain (`||example.org^` or a bare
 	/// `example.org` line in a blocklist).
 	Subdomain(String),
-	/// Matches only the exact domain (hosts-file entries, fully-anchored rules).
+	/// matches only the exact domain (hosts-file entries, fully-anchored rules).
 	Exact(String),
-	/// A wildcard pattern compiled to a regex (`*.example.org`, `ads.*`).
+	/// a wildcard pattern compiled to a regex (`*.example.org`, `ads.*`).
 	Wildcard(Regex),
-	/// A user-supplied regex rule (`/regexp/`).
+	/// a user-supplied regex rule (`/regexp/`).
 	Regex(Regex),
 }
 
 impl Pattern {
-	/// Returns the indexable domain for exact and subdomain patterns.
+	/// returns the indexable domain for exact and subdomain patterns.
 	pub fn index_key(&self) -> Option<(&str, bool)> {
 		match self {
 			Pattern::Subdomain(d) => Some((d.as_str(), true)),
@@ -42,18 +42,18 @@ impl Pattern {
 	}
 }
 
-/// A DNS record type filter from `$dnstype=A|AAAA` (with optional `~` negation).
+/// a DNS record type filter from `$dnstype=A|AAAA` (with optional `~` negation).
 #[derive(Debug, Clone, Default)]
 pub struct DnsTypeFilter {
-	/// Allowed record types (uppercase, e.g. `A`, `AAAA`, `HTTPS`). Empty means
+	/// allowed record types (uppercase, e.g. `A`, `AAAA`, `HTTPS`). empty means
 	/// "any".
 	pub include: Vec<String>,
-	/// Negated record types — the rule applies to everything *except* these.
+	/// negated record types — the rule applies to everything *except* these.
 	pub exclude: Vec<String>,
 }
 
 impl DnsTypeFilter {
-	/// Does this filter apply to the given (uppercase) record type string?
+	/// does this filter apply to the given (uppercase) record type string?
 	pub fn matches(&self, rtype: &str) -> bool {
 		if !self.exclude.is_empty() && self.exclude.iter().any(|t| t == rtype) {
 			return false;
@@ -65,7 +65,7 @@ impl DnsTypeFilter {
 	}
 }
 
-/// One entry of a `$client=` or `$ctag=` filter.
+/// one entry of a `$client=` or `$ctag=` filter.
 #[derive(Debug, Clone)]
 pub enum ClientMatch {
 	Ip(std::net::IpAddr),
@@ -73,14 +73,14 @@ pub enum ClientMatch {
 	Name(String),
 }
 
-/// A `$client=` filter (IPs, CIDRs, or client names), with `~` negation.
+/// a `$client=` filter (IPs, CIDRs, or client names), with `~` negation.
 #[derive(Debug, Clone, Default)]
 pub struct ClientFilter {
 	pub include: Vec<ClientMatch>,
 	pub exclude: Vec<ClientMatch>,
 }
 
-/// Information about the client issuing a query, used for `$client`/`$ctag`.
+/// information about the client issuing a query, used for `$client`/`$ctag`.
 #[derive(Debug, Clone, Default)]
 pub struct ClientInfo<'a> {
 	pub ip: Option<std::net::IpAddr>,
@@ -108,7 +108,7 @@ impl ClientFilter {
 	}
 }
 
-/// A `$ctag=` filter on client tags, with `~` negation.
+/// a `$ctag=` filter on client tags, with `~` negation.
 #[derive(Debug, Clone, Default)]
 pub struct CtagFilter {
 	pub include: Vec<String>,
@@ -128,26 +128,26 @@ impl CtagFilter {
 	}
 }
 
-/// The response a `$dnsrewrite` (or hosts IP) produces.
+/// the response a `$dnsrewrite` (or hosts IP) produces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RewriteData {
-	/// Force an IPv4 answer.
+	/// force an IPv4 answer.
 	A(Ipv4Addr),
-	/// Force an IPv6 answer.
+	/// force an IPv6 answer.
 	Aaaa(Ipv6Addr),
-	/// Force a CNAME answer (the engine resolves the target).
+	/// force a CNAME answer (the engine resolves the target).
 	Cname(String),
-	/// Force a TXT answer.
+	/// force a TXT answer.
 	Txt(String),
-	/// Force an MX answer (`preference exchange`).
+	/// force an MX answer (`preference exchange`).
 	Mx { preference: u16, exchange: String },
-	/// Force a PTR answer (a hostname).
+	/// force a PTR answer (a hostname).
 	Ptr(String),
-	/// Force a specific response code (NXDOMAIN / REFUSED / NOERROR / SERVFAIL).
+	/// force a specific response code (NXDOMAIN / REFUSED / NOERROR / SERVFAIL).
 	Rcode(RewriteRcode),
 }
 
-/// Response codes expressible via `$dnsrewrite=`.
+/// response codes expressible via `$dnsrewrite=`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RewriteRcode {
 	NoError,
@@ -156,7 +156,7 @@ pub enum RewriteRcode {
 	ServFail,
 }
 
-/// Optional DNS rule modifiers.
+/// optional DNS rule modifiers.
 #[derive(Debug, Clone, Default)]
 pub struct RuleMods {
 	pub important: bool,
@@ -169,7 +169,7 @@ pub struct RuleMods {
 }
 
 impl RuleMods {
-	/// Whether no modifier is set.
+	/// whether no modifier is set.
 	pub fn is_empty(&self) -> bool {
 		!self.important
 			&& self.dnstype.is_none()
@@ -180,36 +180,36 @@ impl RuleMods {
 	}
 }
 
-/// Filtering rule retained by the compiled engine.
+/// filtering rule retained by the compiled engine.
 #[derive(Debug, Clone)]
 pub struct Rule {
-	/// Stable id (index into the engine's rule vector).
+	/// stable id (index into the engine's rule vector).
 	pub id: u32,
-	/// The original source line, kept for display & logging.
+	/// the original source line, kept for display & logging.
 	pub raw: String,
 	pub action: Action,
 	pub pattern: Pattern,
-	/// Optional DNS modifiers; `None` for the common plain-block rule.
+	/// optional DNS modifiers; `None` for the common plain-block rule.
 	pub mods: Option<Box<RuleMods>>,
-	/// Which loaded list this rule came from.
+	/// which loaded list this rule came from.
 	pub list_id: u32,
 }
 
-/// Rule plus build-only metadata.
+/// rule plus build-only metadata.
 #[derive(Debug, Clone)]
 pub struct BuildRule {
 	pub rule: Rule,
 	/// `$badfilter` — this rule disables a matching rule rather than acting.
 	pub badfilter: bool,
-	/// Canonical signature (pattern + sorted modifiers minus badfilter), used to
+	/// canonical signature (pattern + sorted modifiers minus badfilter), used to
 	/// pair `$badfilter` rules and de-duplicate.
 	pub signature: String,
-	/// Safe interior token hashes for the wildcard reverse index.
+	/// safe interior token hashes for the wildcard reverse index.
 	pub index_tokens: Vec<u32>,
 }
 
 impl Rule {
-	/// Priority score used to choose a winner among matching rules. Higher wins:
+	/// priority score used to choose a winner among matching rules. higher wins:
 	/// `$important` adds a large bonus; among equal importance, allow beats
 	/// block, and rewrites sit alongside blocks.
 	pub fn priority(&self) -> u32 {
@@ -223,7 +223,7 @@ impl Rule {
 		score
 	}
 
-	/// The rewrite data, if this is a rewrite rule.
+	/// the rewrite data, if this is a rewrite rule.
 	pub fn rewrite(&self) -> Option<&RewriteData> {
 		self.mods.as_ref().and_then(|m| m.rewrite.as_ref())
 	}

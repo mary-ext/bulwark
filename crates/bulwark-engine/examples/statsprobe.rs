@@ -1,6 +1,6 @@
-//! Stats-subsystem retained-heap probe.
+//! stats-subsystem retained-heap probe.
 //!
-//! Run with `cargo run --release --example statsprobe -p bulwark-engine [DISTINCT] [LEGACY_CAP]`.
+//! run with `cargo run --release --example statsprobe -p bulwark-engine [DISTINCT] [LEGACY_CAP]`.
 
 use std::collections::HashMap;
 

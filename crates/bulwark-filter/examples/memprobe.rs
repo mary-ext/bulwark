@@ -1,6 +1,6 @@
-//! Filter-engine memory and throughput probe.
+//! filter-engine memory and throughput probe.
 //!
-//! Run with `cargo run --release --example memprobe -p bulwark-filter [N] [ITERS]`.
+//! run with `cargo run --release --example memprobe -p bulwark-filter [N] [ITERS]`.
 
 use std::hint::black_box;
 use std::net::IpAddr;

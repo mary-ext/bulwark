@@ -30,7 +30,7 @@ use crate::clients::{ClientMatcher, ResolvedClient};
 use crate::querylog::{QueryAction, QueryLog, QueryLogEntry};
 use crate::stats::Stats;
 
-/// The hot-swappable part of the engine's configuration.
+/// the hot-swappable part of the engine's configuration.
 pub struct EngineState {
 	pub filter: Arc<FilterEngine>,
 	pub pool: Arc<UpstreamPool>,
@@ -42,7 +42,7 @@ pub struct EngineState {
 	pub blocked_ttl: u32,
 }
 
-/// The DNS engine.
+/// the DNS engine.
 pub struct Engine {
 	state: ArcSwap<EngineState>,
 	cache: Arc<DnsCache>,
@@ -57,14 +57,14 @@ fn now_ms() -> i64 {
 		.unwrap_or(0)
 }
 
-/// Builds query-log answer summaries.
+/// builds query-log answer summaries.
 fn summarize_answers(src: &[hickory_proto::rr::Record]) -> Arc<[String]> {
 	src.iter()
 		.map(|rec| format!("{} {}", rec.record_type(), rec.data))
 		.collect()
 }
 
-/// Stack buffer large enough for an IPv6 literal.
+/// stack buffer large enough for an IPv6 literal.
 struct IpBuf {
 	buf: [u8; 48],
 	len: usize,
@@ -129,7 +129,7 @@ fn filter_answers(
 	None
 }
 
-/// Checks HTTPS/SVCB address hints against the filter.
+/// checks HTTPS/SVCB address hints against the filter.
 fn hint_block(
 	svcb: &SVCB,
 	filter: &FilterEngine,
@@ -157,7 +157,7 @@ fn hint_block(
 	None
 }
 
-/// Extracts cached answers for response-side filtering.
+/// extracts cached answers for response-side filtering.
 fn cached_answers(resp: &CachedResponse) -> Vec<Record> {
 	match resp {
 		CachedResponse::Wire { bytes, .. } => Message::from_vec(bytes)
@@ -167,7 +167,7 @@ fn cached_answers(resp: &CachedResponse) -> Vec<Record> {
 	}
 }
 
-/// Returns a borrowed label for common response codes.
+/// returns a borrowed label for common response codes.
 fn rcode_label(code: ResponseCode) -> Cow<'static, str> {
 	let s = match code {
 		ResponseCode::NoError => "NOERROR",
@@ -181,7 +181,7 @@ fn rcode_label(code: ResponseCode) -> Cow<'static, str> {
 	Cow::Borrowed(s)
 }
 
-/// Returns a borrowed label for common record types.
+/// returns a borrowed label for common record types.
 fn rtype_label(rt: RecordType) -> Cow<'static, str> {
 	let s = match rt {
 		RecordType::A => "A",
@@ -220,7 +220,7 @@ impl Engine {
 		})
 	}
 
-	/// Replace the hot-swappable state (used on config reload).
+	/// replace the hot-swappable state (used on config reload).
 	pub fn swap_state(&self, state: EngineState) {
 		self.state.store(Arc::new(state));
 	}
@@ -234,7 +234,7 @@ impl Engine {
 	pub fn stats(&self) -> &Arc<Stats> {
 		&self.stats
 	}
-	/// Returns the current client matcher.
+	/// returns the current client matcher.
 	pub fn clients(&self) -> Arc<ClientMatcher> {
 		self.state.load().clients.clone()
 	}
@@ -242,12 +242,12 @@ impl Engine {
 		self.state.load().pool.clone()
 	}
 
-	/// Returns the current compiled filter.
+	/// returns the current compiled filter.
 	pub fn filter_snapshot(&self) -> Arc<FilterEngine> {
 		self.state.load().filter.clone()
 	}
 
-	/// Processes a query and records its outcome.
+	/// processes a query and records its outcome.
 	pub async fn handle(&self, ingress: Ingress, client_ip: IpAddr) -> EngineResponse {
 		let start = Instant::now();
 		let state = self.state.load();
@@ -332,7 +332,7 @@ impl Engine {
 			checking_disabled,
 		};
 		if let Some(hit) = self.cache.get(&key, id) {
-			// Raw cached answers require a trusted or recomputed filter verdict.
+			// raw cached answers require a trusted or recomputed filter verdict.
 			let filtering = state.filtering_enabled && client.filtering_enabled;
 			let block_info: Option<MatchInfo> = if filtering {
 				let client_dependent = state.filter.has_client_dependent_rules();
@@ -351,7 +351,7 @@ impl Engine {
 			let memoize = state.filtering_enabled && !state.filter.has_client_dependent_rules();
 
 			if let Some(info) = block_info {
-				// Synthesize blocks from current settings, not cached settings.
+				// synthesize blocks from current settings, not cached settings.
 				let Some(query) = lazy.into_message() else {
 					return self.finalize(formerr(id), QueryAction::Error, log, start);
 				};
@@ -394,7 +394,7 @@ impl Engine {
 			Ok(resolved) => {
 				log.upstream_rtt_ms = Some(resolved.rtt_ms);
 
-				// Cache raw answers; synthetic blocks depend on current client settings.
+				// cache raw answers; synthetic blocks depend on current client settings.
 				let client_filtered = state.filtering_enabled && client.filtering_enabled;
 				let memoize = state.filtering_enabled && !state.filter.has_client_dependent_rules();
 				let generation = state.filter.content_hash();
@@ -460,7 +460,7 @@ impl Engine {
 		}
 	}
 
-	/// Resolve a CNAME rewrite target and append its A/AAAA answers.
+	/// resolve a CNAME rewrite target and append its A/AAAA answers.
 	async fn resolve_cname(
 		&self,
 		pool: &UpstreamPool,
@@ -480,7 +480,7 @@ impl Engine {
 		}
 	}
 
-	/// Refreshes a stale entry in the background.
+	/// refreshes a stale entry in the background.
 	fn spawn_refresh(&self, state: &EngineState, memoize: bool, lazy: Lazy, key: QueryKey) {
 		let cache = self.cache.clone();
 		let pool = state.pool.clone();
@@ -518,7 +518,7 @@ impl Engine {
 		});
 	}
 
-	/// Records a completed query without forcing a wire response decode.
+	/// records a completed query without forcing a wire response decode.
 	fn record(
 		&self,
 		log: LogBuilder,
@@ -559,7 +559,7 @@ impl Engine {
 		}
 	}
 
-	/// Records and returns a structured response.
+	/// records and returns a structured response.
 	fn finalize(
 		&self,
 		resp: Message,
@@ -578,7 +578,7 @@ impl Engine {
 		EngineResponse::Message(resp)
 	}
 
-	/// Records and returns an encoded cache hit.
+	/// records and returns an encoded cache hit.
 	fn finalize_wire(
 		&self,
 		bytes: Vec<u8>,
@@ -593,20 +593,20 @@ impl Engine {
 	}
 }
 
-/// Parsed query ingress, retaining wire bytes for lazy full parsing.
+/// parsed query ingress, retaining wire bytes for lazy full parsing.
 #[derive(Clone)]
 pub enum Ingress {
-	/// Minimal parse plus original bytes.
+	/// minimal parse plus original bytes.
 	Fast {
 		bytes: Vec<u8>,
 		parsed: wire::ParsedQuery,
 	},
-	/// Fully parsed fallback.
+	/// fully parsed fallback.
 	Full(Message),
 }
 
 impl Ingress {
-	/// Parses borrowed query bytes.
+	/// parses borrowed query bytes.
 	pub fn parse(bytes: &[u8]) -> Option<Self> {
 		match wire::parse_query(bytes) {
 			Some(parsed) => Some(Ingress::Fast {
@@ -617,7 +617,7 @@ impl Ingress {
 		}
 	}
 
-	/// Parses and retains owned query bytes.
+	/// parses and retains owned query bytes.
 	pub fn parse_owned(bytes: Vec<u8>) -> Option<Self> {
 		match wire::parse_query(&bytes) {
 			Some(parsed) => Some(Ingress::Fast { bytes, parsed }),
@@ -625,7 +625,7 @@ impl Ingress {
 		}
 	}
 
-	/// Returns the advertised UDP payload clamped to 512..=4096.
+	/// returns the advertised UDP payload clamped to 512..=4096.
 	pub fn udp_max_payload(&self) -> usize {
 		let advertised = match self {
 			Ingress::Fast { parsed, .. } => parsed.edns_payload.unwrap_or(512),
@@ -634,7 +634,7 @@ impl Ingress {
 		(advertised as usize).clamp(512, 4096)
 	}
 
-	/// Splits hot-path fields from the lazy message source.
+	/// splits hot-path fields from the lazy message source.
 	fn into_parts(self) -> Result<(QueryFields, Lazy), Box<Message>> {
 		match self {
 			Ingress::Fast { bytes, parsed } => {
@@ -648,14 +648,14 @@ impl Ingress {
 	}
 }
 
-/// Lazy structured message.
+/// lazy structured message.
 enum Lazy {
 	Bytes(Vec<u8>),
 	Msg(Message),
 }
 
 impl Lazy {
-	/// Materializes the full message.
+	/// materializes the full message.
 	fn into_message(self) -> Option<Message> {
 		match self {
 			Lazy::Msg(m) => Some(m),
@@ -664,21 +664,21 @@ impl Lazy {
 	}
 }
 
-/// Builds a header-only FORMERR response.
+/// builds a header-only FORMERR response.
 fn formerr(id: u16) -> Message {
 	let mut m = Message::new(id, MessageType::Response, OpCode::Query);
 	m.metadata.response_code = ResponseCode::FormErr;
 	m
 }
 
-/// Query fields used before full parsing.
+/// query fields used before full parsing.
 struct QueryFields {
 	id: u16,
 	rtype: RecordType,
 	class: DNSClass,
-	/// Original on-the-wire case, for the query log.
+	/// original on-the-wire case, for the query log.
 	qname_display: String,
-	/// Lowercased, dot-terminated — the cache/filter key.
+	/// lowercased, dot-terminated — the cache/filter key.
 	name_lower: String,
 	dnssec_ok: bool,
 	checking_disabled: bool,
@@ -714,14 +714,14 @@ impl QueryFields {
 	}
 }
 
-/// Structured or pre-encoded engine response.
+/// structured or pre-encoded engine response.
 pub enum EngineResponse {
 	Message(Message),
 	Wire(Vec<u8>),
 }
 
 impl EngineResponse {
-	/// Decodes a structured message.
+	/// decodes a structured message.
 	pub fn into_message(self) -> Message {
 		match self {
 			EngineResponse::Message(m) => m,
@@ -730,7 +730,7 @@ impl EngineResponse {
 		}
 	}
 
-	/// Encodes wire bytes without a length limit.
+	/// encodes wire bytes without a length limit.
 	pub fn into_wire(self) -> Option<Vec<u8>> {
 		match self {
 			EngineResponse::Message(m) => m.to_vec().ok(),
@@ -739,13 +739,13 @@ impl EngineResponse {
 	}
 }
 
-/// Query-log fields accumulated during processing.
+/// query-log fields accumulated during processing.
 struct LogBuilder {
 	client_ip: IpAddr,
 	question: String,
 	qtype: Cow<'static, str>,
 	allowlisted: bool,
-	/// Answering upstream's round-trip time.
+	/// answering upstream's round-trip time.
 	upstream_rtt_ms: Option<f64>,
 }
 

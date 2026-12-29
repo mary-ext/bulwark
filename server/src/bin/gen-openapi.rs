@@ -1,4 +1,4 @@
-//! Emit the OpenAPI specification as formatted JSON.
+//! emit the OpenAPI specification as formatted JSON.
 
 use bulwark::openapi::ApiDoc;
 use utoipa::OpenApi;

@@ -12,19 +12,19 @@ use tokio::task::JoinHandle;
 
 use crate::{Engine, Ingress};
 
-/// Timeout between TCP queries.
+/// timeout between TCP queries.
 const TCP_IDLE: Duration = Duration::from_secs(30);
 
-/// Timeout for active TCP reads and writes.
+/// timeout for active TCP reads and writes.
 const TCP_IO: Duration = Duration::from_secs(10);
 
-/// Maximum in-flight UDP queries per listener.
+/// maximum in-flight UDP queries per listener.
 const MAX_UDP_INFLIGHT: usize = 1024;
 
-/// Max concurrent TCP connections per listener.
+/// max concurrent TCP connections per listener.
 const MAX_TCP_CONNS: usize = 512;
 
-/// Encodes a UDP response, setting TC when it exceeds `max`.
+/// encodes a UDP response, setting TC when it exceeds `max`.
 fn encode_udp(resp: &Message, max: usize) -> Vec<u8> {
 	match resp.to_vec() {
 		Ok(bytes) if bytes.len() <= max => bytes,
@@ -47,7 +47,7 @@ fn encode_udp(resp: &Message, max: usize) -> Vec<u8> {
 	}
 }
 
-/// Bind UDP + TCP on every address and spawn their serve loops.
+/// bind UDP + TCP on every address and spawn their serve loops.
 pub async fn spawn(engine: Arc<Engine>, binds: &[SocketAddr]) -> io::Result<Vec<JoinHandle<()>>> {
 	let mut handles = Vec::new();
 	for &addr in binds {

@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use rustls::{ClientConfig, RootCertStore};
 
-/// Installs the process-wide ring crypto provider.
+/// installs the process-wide ring crypto provider.
 fn ensure_provider() {
 	static INSTALLED: OnceLock<()> = OnceLock::new();
 	INSTALLED.get_or_init(|| {
@@ -22,7 +22,7 @@ fn root_store() -> RootCertStore {
 	roots
 }
 
-/// Extra trust anchors for tests and benchmarks.
+/// extra trust anchors for tests and benchmarks.
 #[cfg(feature = "test-trust-roots")]
 pub mod test_roots {
 	use std::sync::{Mutex, OnceLock};
@@ -34,7 +34,7 @@ pub mod test_roots {
 		EXTRA.get_or_init(|| Mutex::new(Vec::new()))
 	}
 
-	/// Registers a DER CA before encrypted transports are initialized.
+	/// registers a DER CA before encrypted transports are initialized.
 	pub fn add_trust_root(der: CertificateDer<'static>) {
 		store().lock().unwrap().push(der);
 	}
@@ -44,7 +44,7 @@ pub mod test_roots {
 	}
 }
 
-/// A rustls client config for DoT (no special ALPN required).
+/// a rustls client config for DoT (no special ALPN required).
 pub fn dot_config() -> Arc<ClientConfig> {
 	static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 	CFG.get_or_init(|| {
@@ -57,7 +57,7 @@ pub fn dot_config() -> Arc<ClientConfig> {
 	.clone()
 }
 
-/// A rustls client config for DoQ: TLS 1.3 only with the `doq` ALPN token.
+/// a rustls client config for DoQ: TLS 1.3 only with the `doq` ALPN token.
 pub fn doq_config() -> Arc<ClientConfig> {
 	static CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
 	CFG.get_or_init(|| {

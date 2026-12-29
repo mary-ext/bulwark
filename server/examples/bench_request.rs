@@ -1,6 +1,6 @@
-//! Full request-chain benchmark and profiler.
+//! full request-chain benchmark and profiler.
 //!
-//! Run with `cargo run --release --example bench_request -p bulwark`.
+//! run with `cargo run --release --example bench_request -p bulwark`.
 
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;

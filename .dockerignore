@@ -1,9 +1,9 @@
-# Build artifacts
+# build artifacts
 /target
 /web/node_modules
 /web/dist
 
-# Runtime state
+# runtime state
 /data
 
 # VCS and local files

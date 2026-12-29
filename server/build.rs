@@ -1,4 +1,4 @@
-//! Re-embed the separately built web bundle when it changes.
+//! re-embed the separately built web bundle when it changes.
 
 use std::path::PathBuf;
 

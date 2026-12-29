@@ -1,4 +1,4 @@
-//! Hosts-file and AdGuard rule parsing.
+//! hosts-file and AdGuard rule parsing.
 
 use std::net::IpAddr;
 
@@ -6,13 +6,13 @@ use regex::{Regex, RegexBuilder};
 
 use crate::rule::*;
 
-/// Maximum source length of a regex rule.
+/// maximum source length of a regex rule.
 const MAX_REGEX_LEN: usize = 1000;
 
-/// Maximum compiled size of one regex.
+/// maximum compiled size of one regex.
 const REGEX_SIZE_LIMIT: usize = 256 * 1024;
 
-/// Compiles a regex under the shared size limit.
+/// compiles a regex under the shared size limit.
 fn compile_regex(src: &str) -> Result<Regex, ParseError> {
 	RegexBuilder::new(src)
 		.size_limit(REGEX_SIZE_LIMIT)
@@ -20,14 +20,14 @@ fn compile_regex(src: &str) -> Result<Regex, ParseError> {
 		.map_err(|e| ParseError::Regex(e.to_string()))
 }
 
-/// Outcome of parsing one line.
+/// outcome of parsing one line.
 #[derive(Debug)]
 pub enum Parsed {
-	/// One or more rules (hosts lines can yield several).
+	/// one or more rules (hosts lines can yield several).
 	Rules(Vec<BuildRule>),
-	/// A comment, blank line, or list header — nothing to do.
+	/// a comment, blank line, or list header — nothing to do.
 	Ignored,
-	/// A syntactically valid line we intentionally skip (e.g. it carries only
+	/// a syntactically valid line we intentionally skip (e.g. it carries only
 	/// HTTP-only modifiers irrelevant to DNS).
 	Unsupported(String),
 }
@@ -40,7 +40,7 @@ pub enum ParseError {
 	Invalid(String),
 }
 
-/// Hostnames commonly present in hosts files that must never be blocked.
+/// hostnames commonly present in hosts files that must never be blocked.
 const HOSTS_NOISE: &[&str] = &[
 	"localhost",
 	"localhost.localdomain",
@@ -63,12 +63,12 @@ fn is_blocking_ip(ip: IpAddr) -> bool {
 	}
 }
 
-/// Normalise a domain: lowercase, strip a trailing dot.
+/// normalise a domain: lowercase, strip a trailing dot.
 fn norm_domain(d: &str) -> String {
 	d.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// Canonicalizes bare or bracketed IP literals.
+/// canonicalizes bare or bracketed IP literals.
 fn ip_literal(s: &str) -> Option<String> {
 	let bare = s
 		.strip_prefix('[')
@@ -77,7 +77,7 @@ fn ip_literal(s: &str) -> Option<String> {
 	bare.parse::<IpAddr>().ok().map(|ip| ip.to_string())
 }
 
-/// Detects AdGuard/ABP cosmetic and HTML-filtering markers.
+/// detects AdGuard/ABP cosmetic and HTML-filtering markers.
 fn is_cosmetic(line: &str) -> bool {
 	let b = line.as_bytes();
 	let n = b.len();
@@ -103,7 +103,7 @@ fn is_cosmetic(line: &str) -> bool {
 	false
 }
 
-/// Checks whether a string is a plausible ASCII DNS hostname.
+/// checks whether a string is a plausible ASCII DNS hostname.
 fn is_dns_hostname(d: &str) -> bool {
 	!d.is_empty()
 		&& d.len() <= 253
@@ -116,7 +116,7 @@ fn is_dns_hostname(d: &str) -> bool {
 		})
 }
 
-/// Parse one line into zero or more rules.
+/// parse one line into zero or more rules.
 pub fn parse_line(line: &str) -> Result<Parsed, ParseError> {
 	let line = line.trim();
 	if line.is_empty() {
@@ -141,7 +141,7 @@ pub fn parse_line(line: &str) -> Result<Parsed, ParseError> {
 	parse_adblock(line)
 }
 
-/// Attempt to parse a hosts-file line. Returns `None` if it is not one.
+/// attempt to parse a hosts-file line. returns `None` if it is not one.
 fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
 	let mut parts = line.split_whitespace();
 	let first = parts.next()?;
@@ -196,10 +196,10 @@ fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
 	Some(rules)
 }
 
-/// Split a rule into its pattern part and optional modifier string.
+/// split a rule into its pattern part and optional modifier string.
 fn split_modifiers(s: &str) -> (&str, Option<&str>) {
 	if s.starts_with('/') {
-		// Regex rule: `/regex/` or `/regex/$modifiers`.
+		// regex rule: `/regex/` or `/regex/$modifiers`.
 		if let Some(idx) = s.find("/$") {
 			return (&s[..=idx], Some(&s[idx + 2..]));
 		}
@@ -293,7 +293,7 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 	Ok(Parsed::Rules(vec![rule]))
 }
 
-/// Builds a canonical signature for deduplication and `$badfilter`.
+/// builds a canonical signature for deduplication and `$badfilter`.
 fn make_signature(action: Action, pattern: &str, mods: Option<&str>) -> String {
 	let prefix = if action == Action::Allow { "@@" } else { "" };
 	let mut parts: Vec<String> = mods
@@ -313,7 +313,7 @@ fn make_signature(action: Action, pattern: &str, mods: Option<&str>) -> String {
 	)
 }
 
-/// Parses a pattern and its safe reverse-index tokens.
+/// parses a pattern and its safe reverse-index tokens.
 fn parse_pattern(p: &str) -> Result<(Pattern, Vec<u32>), ParseError> {
 	if p.starts_with('/') && p.ends_with('/') && p.len() >= 2 {
 		let inner = &p[1..p.len() - 1];
@@ -371,7 +371,7 @@ fn parse_pattern(p: &str) -> Result<(Pattern, Vec<u32>), ParseError> {
 	}
 }
 
-/// Compiles an AdBlock wildcard pattern to a hostname regex.
+/// compiles an AdBlock wildcard pattern to a hostname regex.
 fn build_wildcard_regex(
 	body: &str,
 	subdomain_anchor: bool,

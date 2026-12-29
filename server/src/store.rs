@@ -4,7 +4,7 @@ use bulwark_engine::clients::ClientMatcher;
 use bulwark_engine::querylog::{LogFilter, LogPage, QueryAction, QueryLogEntry};
 use turso::{params::Params, Builder, Connection, Value};
 
-/// Query-log schema. Outcome-specific columns are nullable.
+/// query-log schema. outcome-specific columns are nullable.
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS queries (
         id          INTEGER PRIMARY KEY,
@@ -33,20 +33,20 @@ const INSERT_SQL: &str = "INSERT INTO queries
      upstream, rule, list_id, allowlisted, rcode, answers, elapsed_ms)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
-/// Validates the columns used by reads and writes.
+/// validates the columns used by reads and writes.
 const SCHEMA_PROBE: &str = "SELECT id, time_ms, client_ip, question, qtype, action, \
     blocked, upstream, rule, list_id, allowlisted, rcode, answers, elapsed_ms \
     FROM queries LIMIT 0";
 
 pub struct QueryStore {
-	/// Serialized write connection.
+	/// serialized write connection.
 	write: tokio::sync::Mutex<Connection>,
-	/// Concurrent read connection.
+	/// concurrent read connection.
 	read: Connection,
 }
 
 impl QueryStore {
-	/// Opens a store, recreating an unusable on-disk database.
+	/// opens a store, recreating an unusable on-disk database.
 	pub async fn open(path: &str) -> turso::Result<Self> {
 		match Self::try_open(path).await {
 			Ok(store) => Ok(store),
@@ -59,7 +59,7 @@ impl QueryStore {
 		}
 	}
 
-	/// Opens, initializes, and validates a database.
+	/// opens, initializes, and validates a database.
 	async fn try_open(path: &str) -> turso::Result<Self> {
 		let db = Builder::new_local(path).build().await?;
 		let write = db.connect()?;
@@ -72,7 +72,7 @@ impl QueryStore {
 		})
 	}
 
-	/// Inserts a batch atomically.
+	/// inserts a batch atomically.
 	pub async fn insert_batch(&self, entries: &[QueryLogEntry]) -> turso::Result<()> {
 		if entries.is_empty() {
 			return Ok(());
@@ -91,7 +91,7 @@ impl QueryStore {
 		}
 	}
 
-	/// Inserts entries within the caller's transaction.
+	/// inserts entries within the caller's transaction.
 	async fn insert_all(conn: &Connection, entries: &[QueryLogEntry]) -> turso::Result<()> {
 		let mut stmt = conn.prepare(INSERT_SQL).await?;
 		for e in entries {
@@ -100,7 +100,7 @@ impl QueryStore {
 		Ok(())
 	}
 
-	/// Delete every entry older than `cutoff_ms`. Returns the number removed.
+	/// delete every entry older than `cutoff_ms`. returns the number removed.
 	pub async fn delete_older_than(&self, cutoff_ms: i64) -> turso::Result<u64> {
 		let conn = self.write.lock().await;
 		conn.execute(
@@ -110,14 +110,14 @@ impl QueryStore {
 		.await
 	}
 
-	/// Remove all entries.
+	/// remove all entries.
 	pub async fn clear(&self) -> turso::Result<()> {
 		let conn = self.write.lock().await;
 		conn.execute("DELETE FROM queries", ()).await?;
 		Ok(())
 	}
 
-	/// Queries newest-first with filtering, pagination, and a total count.
+	/// queries newest-first with filtering, pagination, and a total count.
 	pub async fn query(
 		&self,
 		filter: &LogFilter,
@@ -138,7 +138,7 @@ impl QueryStore {
 			.transpose()?
 			.unwrap_or(0);
 
-		// Keep pagination placeholders after filter parameters.
+		// keep pagination placeholders after filter parameters.
 		let limit_n = params.len() + 1;
 		let offset_n = params.len() + 2;
 		let page_sql = format!(
@@ -163,7 +163,7 @@ impl QueryStore {
 		})
 	}
 
-	/// Build the shared `WHERE` clause (with leading " WHERE " or empty) and its
+	/// build the shared `WHERE` clause (with leading " WHERE " or empty) and its
 	/// positional params for both the count and the page query.
 	async fn build_where(
 		&self,
@@ -184,7 +184,7 @@ impl QueryStore {
 			params.push(Value::Text(format!("%{}%", like_escape(client))));
 			let ip_like = format!("client_ip LIKE ?{} ESCAPE '\\'", params.len());
 
-			// Resolve CIDR-backed names against IPs present in the log.
+			// resolve CIDR-backed names against IPs present in the log.
 			let needle = client.to_ascii_lowercase();
 			let name_ips = self.distinct_client_ips_matching(clients, &needle).await?;
 			if name_ips.is_empty() {
@@ -214,7 +214,7 @@ impl QueryStore {
 		Ok((where_sql, params))
 	}
 
-	/// Finds stored IPs whose current client name contains `needle`.
+	/// finds stored IPs whose current client name contains `needle`.
 	async fn distinct_client_ips_matching(
 		&self,
 		clients: &ClientMatcher,
@@ -238,7 +238,7 @@ impl QueryStore {
 	}
 }
 
-/// Bind a [`QueryLogEntry`] to the INSERT statement's positional params.
+/// bind a [`QueryLogEntry`] to the INSERT statement's positional params.
 fn insert_params(e: &QueryLogEntry) -> Params {
 	let (action, upstream, rule, list_id) = match &e.action {
 		QueryAction::Forwarded { upstream } => ("forwarded", Some(upstream.clone()), None, None),
@@ -270,7 +270,7 @@ fn insert_params(e: &QueryLogEntry) -> Params {
 	])
 }
 
-/// Reconstruct a [`QueryLogEntry`] from a result row. Column order matches the
+/// reconstruct a [`QueryLogEntry`] from a result row. column order matches the
 /// SELECT in [`QueryStore::query`].
 fn row_to_entry(row: &turso::Row) -> turso::Result<QueryLogEntry> {
 	let action_str: String = row.get(5)?;
@@ -325,14 +325,14 @@ fn opt_int(v: Value) -> Option<i64> {
 	}
 }
 
-/// Removes a database and its sidecars, best effort.
+/// removes a database and its sidecars, best effort.
 fn reset_db_files(path: &str) {
 	for suffix in ["", "-wal", "-shm", "-journal"] {
 		let _ = std::fs::remove_file(format!("{path}{suffix}"));
 	}
 }
 
-/// Escape the LIKE metacharacters in a user-supplied substring so it matches
+/// escape the LIKE metacharacters in a user-supplied substring so it matches
 /// literally (paired with `ESCAPE '\'`).
 fn like_escape(s: &str) -> String {
 	let mut out = String::with_capacity(s.len());

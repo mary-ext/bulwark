@@ -1,4 +1,4 @@
-//! Serde-backed configuration and YAML persistence.
+//! serde-backed configuration and YAML persistence.
 
 #![forbid(unsafe_code)]
 
@@ -20,10 +20,10 @@ pub enum ConfigError {
 	Invalid(String),
 }
 
-/// Current on-disk schema version.
+/// current on-disk schema version.
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// Root configuration.
+/// root configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Config {
 	#[serde(default = "one")]
@@ -67,15 +67,15 @@ impl Default for Config {
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ServerConfig {
-	/// Addresses to serve plain DNS on (UDP + TCP).
+	/// addresses to serve plain DNS on (UDP + TCP).
 	#[serde(default = "default_dns_bind")]
 	#[schema(value_type = Vec<String>)]
 	pub dns_bind: Vec<SocketAddr>,
-	/// Address to serve the web UI + API on.
+	/// address to serve the web UI + API on.
 	#[serde(default = "default_http_bind")]
 	#[schema(value_type = String)]
 	pub http_bind: SocketAddr,
-	/// Per-client query rate limit (queries/sec); 0 disables.
+	/// per-client query rate limit (queries/sec); 0 disables.
 	#[serde(default)]
 	pub ratelimit: u32,
 }
@@ -92,14 +92,14 @@ impl Default for ServerConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct UpstreamsConfig {
-	/// Upstream specs, one per line. Blank and `#`-prefixed lines are ignored.
+	/// upstream specs, one per line. blank and `#`-prefixed lines are ignored.
 	#[serde(default = "default_upstreams", deserialize_with = "de_upstreams")]
 	pub servers: String,
 	/// Plain-DNS bootstrap servers for resolving DoT/DoH/DoQ hostnames.
 	#[serde(default = "default_bootstrap")]
 	#[schema(value_type = Vec<String>)]
 	pub bootstrap: Vec<SocketAddr>,
-	/// Per-attempt query timeout (seconds).
+	/// per-attempt query timeout (seconds).
 	#[serde(default = "five")]
 	pub timeout_secs: u64,
 }
@@ -115,7 +115,7 @@ impl Default for UpstreamsConfig {
 }
 
 impl UpstreamsConfig {
-	/// Returns trimmed, active upstream specs.
+	/// returns trimmed, active upstream specs.
 	pub fn active_specs(&self) -> impl Iterator<Item = &str> {
 		self.servers
 			.lines()
@@ -123,7 +123,7 @@ impl UpstreamsConfig {
 			.filter(|l| !l.is_empty() && !l.starts_with('#'))
 	}
 
-	/// Trims lines and collapses consecutive blank lines.
+	/// trims lines and collapses consecutive blank lines.
 	pub fn normalize(&mut self) {
 		let mut out = String::with_capacity(self.servers.len());
 		let mut blanks = 0u32;
@@ -149,7 +149,7 @@ impl UpstreamsConfig {
 	}
 }
 
-/// Resets legacy non-string upstream values to the default.
+/// resets legacy non-string upstream values to the default.
 fn de_upstreams<'de, D>(de: D) -> Result<String, D::Error>
 where
 	D: Deserializer<'de>,
@@ -164,16 +164,16 @@ where
 pub struct CacheConfig {
 	#[serde(default = "btrue")]
 	pub enabled: bool,
-	/// Maximum number of cached entries.
+	/// maximum number of cached entries.
 	#[serde(default = "default_cache_size")]
 	pub size: usize,
-	/// Clamp lower bound for TTLs (seconds).
+	/// clamp lower bound for TTLs (seconds).
 	#[serde(default)]
 	pub min_ttl_secs: u32,
-	/// Clamp upper bound for TTLs (seconds); 0 means "no upper clamp".
+	/// clamp upper bound for TTLs (seconds); 0 means "no upper clamp".
 	#[serde(default = "default_max_ttl")]
 	pub max_ttl_secs: u32,
-	/// Maximum age past expiry for serve-stale; 0 disables it.
+	/// maximum age past expiry for serve-stale; 0 disables it.
 	#[serde(default)]
 	pub optimistic_max_age_secs: u32,
 }
@@ -190,20 +190,20 @@ impl Default for CacheConfig {
 	}
 }
 
-/// How blocked queries are answered.
+/// how blocked queries are answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockingMode {
-	/// Respond with NXDOMAIN.
+	/// respond with NXDOMAIN.
 	#[default]
 	NxDomain,
-	/// Respond with 0.0.0.0 / :: (null IP).
+	/// respond with 0.0.0.0 / :: (null IP).
 	NullIp,
-	/// Respond with a custom IP (see `custom_block_ipv4`/`ipv6`).
+	/// respond with a custom IP (see `custom_block_ipv4`/`ipv6`).
 	CustomIp,
-	/// Respond with REFUSED.
+	/// respond with REFUSED.
 	Refused,
-	/// Respond with NODATA (empty NOERROR).
+	/// respond with NODATA (empty NOERROR).
 	NoData,
 }
 
@@ -211,12 +211,12 @@ pub enum BlockingMode {
 pub struct FilterListConfig {
 	pub id: u32,
 	pub name: String,
-	/// Remote URL to fetch; if absent the list is managed purely in the UI.
+	/// remote URL to fetch; if absent the list is managed purely in the UI.
 	#[serde(default)]
 	pub url: Option<String>,
 	#[serde(default = "btrue")]
 	pub enabled: bool,
-	/// Cached metadata (updated by the server; persisted for the UI).
+	/// cached metadata (updated by the server; persisted for the UI).
 	#[serde(default)]
 	pub rule_count: usize,
 	#[serde(default)]
@@ -240,7 +240,7 @@ pub struct FilteringConfig {
 	pub blocked_ttl_secs: u32,
 	#[serde(default)]
 	pub lists: Vec<FilterListConfig>,
-	/// User-authored custom rules (one rule per line).
+	/// user-authored custom rules (one rule per line).
 	#[serde(default)]
 	pub custom_rules: String,
 }
@@ -261,16 +261,16 @@ impl Default for FilteringConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct ClientConfig {
-	/// Stable, server-assigned identifier. Used as the resource key in the API.
+	/// stable, server-assigned identifier. used as the resource key in the API.
 	#[serde(default)]
 	pub id: String,
 	pub name: String,
-	/// Identifiers: IP addresses or CIDR ranges.
+	/// identifiers: IP addresses or CIDR ranges.
 	#[serde(default)]
 	pub ids: Vec<String>,
 	#[serde(default)]
 	pub tags: Vec<String>,
-	/// Whether filtering applies to this client.
+	/// whether filtering applies to this client.
 	#[serde(default = "btrue")]
 	pub filtering_enabled: bool,
 }
@@ -279,11 +279,11 @@ pub struct ClientConfig {
 pub struct QueryLogConfig {
 	#[serde(default = "btrue")]
 	pub enabled: bool,
-	/// Persist the query log to disk so it survives restarts. When off, the log
+	/// persist the query log to disk so it survives restarts. when off, the log
 	/// is kept in an in-memory database for the lifetime of the process.
 	#[serde(default = "btrue")]
 	pub persist: bool,
-	/// How many days of query log to retain (independent of `stats`). Entries
+	/// how many days of query log to retain (independent of `stats`). entries
 	/// older than this are pruned periodically. 0 disables time-based pruning
 	/// (the log is kept indefinitely).
 	#[serde(default = "default_log_retention_days")]
@@ -300,10 +300,10 @@ impl Default for QueryLogConfig {
 	}
 }
 
-/// Privacy settings shared by logging and statistics.
+/// privacy settings shared by logging and statistics.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct PrivacyConfig {
-	/// Omits client IPs from query logs and statistics.
+	/// omits client IPs from query logs and statistics.
 	#[serde(default)]
 	pub anonymize_client_ips: bool,
 }
@@ -312,10 +312,10 @@ pub struct PrivacyConfig {
 pub struct StatsConfig {
 	#[serde(default = "btrue")]
 	pub enabled: bool,
-	/// Persist statistics to disk so they survive restarts.
+	/// persist statistics to disk so they survive restarts.
 	#[serde(default = "btrue")]
 	pub persist: bool,
-	/// How many days of time-bucketed statistics history to keep (independent of
+	/// how many days of time-bucketed statistics history to keep (independent of
 	/// the query-log retention).
 	#[serde(default = "default_stats_days")]
 	pub retention_days: u32,
@@ -333,7 +333,7 @@ impl Default for StatsConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AuthConfig {
-	/// Admin username.
+	/// admin username.
 	#[serde(default)]
 	pub username: String,
 	/// Argon2 password hash; absent until setup completes.
@@ -345,14 +345,14 @@ pub struct AuthConfig {
 }
 
 impl AuthConfig {
-	/// Whether initial setup (creating the admin account) is still required.
+	/// whether initial setup (creating the admin account) is still required.
 	pub fn needs_setup(&self) -> bool {
 		self.username.is_empty() || self.password_hash.is_none()
 	}
 }
 
 impl Config {
-	/// Load config from a YAML file, or return defaults if it doesn't exist.
+	/// load config from a YAML file, or return defaults if it doesn't exist.
 	pub fn load_or_default(path: impl AsRef<Path>) -> Result<Self, ConfigError> {
 		let path = path.as_ref();
 		if !path.exists() {
@@ -361,7 +361,7 @@ impl Config {
 		let text = std::fs::read_to_string(path)?;
 		let mut cfg: Config = serde_yaml::from_str(&text)?;
 		cfg.validate()?;
-		// Legacy clients without resource ids cannot be addressed.
+		// legacy clients without resource ids cannot be addressed.
 		let before = cfg.clients.len();
 		cfg.clients.retain(|c| !c.id.is_empty());
 		let dropped = before - cfg.clients.len();
@@ -371,7 +371,7 @@ impl Config {
 		Ok(cfg)
 	}
 
-	/// Persist config to a YAML file atomically (write temp + rename).
+	/// persist config to a YAML file atomically (write temp + rename).
 	pub fn save(&self, path: impl AsRef<Path>) -> Result<(), ConfigError> {
 		let path = path.as_ref();
 		if let Some(parent) = path.parent() {
@@ -382,7 +382,7 @@ impl Config {
 		let yaml = serde_yaml::to_string(self)?;
 		let tmp = path.with_extension("yaml.tmp");
 		std::fs::write(&tmp, yaml.as_bytes())?;
-		// Protect credentials before the atomic rename exposes the file.
+		// protect credentials before the atomic rename exposes the file.
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;
@@ -392,7 +392,7 @@ impl Config {
 		Ok(())
 	}
 
-	/// Validates configuration invariants.
+	/// validates configuration invariants.
 	pub fn validate(&self) -> Result<(), ConfigError> {
 		if self.server.dns_bind.is_empty() {
 			return Err(ConfigError::Invalid(
@@ -413,7 +413,7 @@ impl Config {
 		Ok(())
 	}
 
-	/// Allocate a filter-list id not already used.
+	/// allocate a filter-list id not already used.
 	pub fn next_list_id(&self) -> u32 {
 		self.filtering
 			.lists

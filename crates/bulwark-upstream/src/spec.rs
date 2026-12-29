@@ -1,4 +1,4 @@
-//! Upstream specification parsing.
+//! upstream specification parsing.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::UpstreamError;
 
-/// The wire protocol used to reach an upstream.
+/// the wire protocol used to reach an upstream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TransportKind {
@@ -37,7 +37,7 @@ impl TransportKind {
 		}
 	}
 
-	/// Parse back from [`as_str`](Self::as_str); unknown labels fall back to UDP.
+	/// parse back from [`as_str`](Self::as_str); unknown labels fall back to UDP.
 	pub fn from_label(s: &str) -> Self {
 		match s {
 			"tcp" => TransportKind::Tcp,
@@ -49,7 +49,7 @@ impl TransportKind {
 	}
 }
 
-/// Where the host part of a spec points.
+/// where the host part of a spec points.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Host {
 	Ip(IpAddr),
@@ -74,7 +74,7 @@ impl fmt::Display for Host {
 	}
 }
 
-/// A fully-parsed upstream specification.
+/// a fully-parsed upstream specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpstreamSpec {
 	pub kind: TransportKind,
@@ -82,14 +82,14 @@ pub struct UpstreamSpec {
 	pub port: u16,
 	/// HTTP path for DoH (e.g. `/dns-query`).
 	pub path: String,
-	/// Forces DoH over HTTP/3 for `h3://` specs.
+	/// forces DoH over HTTP/3 for `h3://` specs.
 	pub force_http3: bool,
-	/// The original spec string, used for display.
+	/// the original spec string, used for display.
 	pub display: String,
 }
 
 impl UpstreamSpec {
-	/// Parse a spec string.
+	/// parse a spec string.
 	pub fn parse(input: &str) -> Result<Self, UpstreamError> {
 		let s = input.trim();
 		if s.is_empty() {
@@ -112,7 +112,7 @@ impl UpstreamSpec {
 			None => (TransportKind::Udp, false, s),
 		};
 
-		// Split off an HTTP path (DoH).
+		// split off an HTTP path (DoH).
 		let (authority, path) = match rest.split_once('/') {
 			Some((a, p)) => (a, format!("/{p}")),
 			None => (rest, "/dns-query".to_string()),
@@ -130,13 +130,13 @@ impl UpstreamSpec {
 		})
 	}
 
-	/// Hostname to use for TLS SNI / HTTP Host. For IP literals this is the IP
+	/// hostname to use for TLS SNI / HTTP Host. for IP literals this is the IP
 	/// string (certificates for public resolvers carry IP SANs).
 	pub fn server_name(&self) -> String {
 		self.host.to_string()
 	}
 
-	/// Returns a canonical endpoint identity for reload matching.
+	/// returns a canonical endpoint identity for reload matching.
 	pub fn identity(&self) -> String {
 		let host = match &self.host {
 			Host::Ip(ip @ IpAddr::V6(_)) => format!("[{ip}]"),
@@ -158,10 +158,10 @@ impl fmt::Display for UpstreamSpec {
 	}
 }
 
-/// Split `host[:port]`, supporting bracketed IPv6 (`[::1]:53`).
+/// split `host[:port]`, supporting bracketed IPv6 (`[::1]:53`).
 fn split_host_port(s: &str, default_port: u16) -> Result<(Host, u16), UpstreamError> {
 	if let Some(rest) = s.strip_prefix('[') {
-		// Bracketed IPv6.
+		// bracketed IPv6.
 		let (ip_str, after) = rest
 			.split_once(']')
 			.ok_or_else(|| UpstreamError::InvalidSpec(format!("unterminated [ in {s}")))?;

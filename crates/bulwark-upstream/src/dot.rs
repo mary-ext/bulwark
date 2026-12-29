@@ -1,4 +1,4 @@
-//! Pipelined DNS-over-TLS (RFC 7858).
+//! pipelined DNS-over-TLS (RFC 7858).
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -26,9 +26,9 @@ use crate::transport::{
 	encode, matches_query, Pending, PendingGuard, PendingState, Transport, UPSTREAM_IDLE_TIMEOUT,
 };
 
-/// One pipelined TLS connection.
+/// one pipelined TLS connection.
 struct Conn<S> {
-	/// Serialized framed writes.
+	/// serialized framed writes.
 	write: Mutex<WriteHalf<S>>,
 	pending: Pending,
 	next_id: AtomicU16,
@@ -61,7 +61,7 @@ where
 		self.pending.lock().dead
 	}
 
-	/// Exchanges a query using a connection-local demultiplexing id.
+	/// exchanges a query using a connection-local demultiplexing id.
 	async fn exchange(&self, query: &Message) -> Result<Message> {
 		let original_id = query.metadata.id;
 		let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -99,7 +99,7 @@ where
 	}
 }
 
-/// Demultiplexes responses and tears down on read error or idle timeout.
+/// demultiplexes responses and tears down on read error or idle timeout.
 async fn reader_loop<R: AsyncRead + Unpin>(mut read: R, pending: Pending, idle_timeout: Duration) {
 	while let Ok(Ok(msg)) = tokio::time::timeout(idle_timeout, read_tcp_message(&mut read)).await {
 		let waiter = pending.lock().map.remove(&msg.metadata.id);
@@ -156,7 +156,7 @@ impl DotTransport {
 		Err(last)
 	}
 
-	/// Returns the shared live connection.
+	/// returns the shared live connection.
 	async fn connection(&self) -> Result<Arc<Conn<TlsStream<TcpStream>>>> {
 		let mut guard = self.conn.lock().await;
 		if let Some(c) = guard.as_ref() {
@@ -169,7 +169,7 @@ impl DotTransport {
 		Ok(conn)
 	}
 
-	/// Drops the shared connection if it matches the failed one.
+	/// drops the shared connection if it matches the failed one.
 	async fn invalidate(&self, dead: &Arc<Conn<TlsStream<TcpStream>>>) {
 		let mut guard = self.conn.lock().await;
 		if matches!(guard.as_ref(), Some(c) if Arc::ptr_eq(c, dead)) {

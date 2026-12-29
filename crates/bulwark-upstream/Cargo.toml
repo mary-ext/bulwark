@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-# Allow local trust roots in benchmarks and tests.
+# allow local trust roots in benchmarks and tests.
 test-trust-roots = []
 
 [dependencies]

@@ -1,6 +1,6 @@
 //! Bulwark DNS and HTTP server.
 
-// The query path is allocation-heavy and frees log entries across threads.
+// the query path is allocation-heavy and frees log entries across threads.
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -28,7 +28,7 @@ async fn main() -> anyhow::Result<()> {
 
 	let mut config = Config::load_or_default(&paths.config).context("loading config")?;
 	app::apply_env_overrides(&mut config);
-	// Persist the initial signing secret so sessions survive restarts.
+	// persist the initial signing secret so sessions survive restarts.
 	let mut needs_save = !paths.config.exists();
 	if config.auth.session_secret.is_none() {
 		config.auth.session_secret = Some(auth::generate_secret());
@@ -88,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
 	match bulwark_engine::server::spawn(engine.clone(), &dns_binds).await {
 		Ok(_handles) => {}
 		Err(e) => {
-			// Keep the web UI available when a DNS bind fails.
+			// keep the web UI available when a DNS bind fails.
 			tracing::error!(error = %e, "failed to bind DNS listeners (web UI still starts)");
 		}
 	}
@@ -131,7 +131,7 @@ fn init_tracing() {
 		.init();
 }
 
-/// Enables jemalloc's background purge thread when supported.
+/// enables jemalloc's background purge thread when supported.
 fn enable_jemalloc_background_purge() {
 	if let Err(e) = tikv_jemalloc_ctl::background_thread::write(true) {
 		tracing::warn!(error = %e, "could not enable jemalloc background_thread");

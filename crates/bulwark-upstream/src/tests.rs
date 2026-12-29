@@ -1,4 +1,4 @@
-//! Integration tests against an in-process mock UDP DNS server. No real network
+//! integration tests against an in-process mock UDP DNS server. no real network
 //! access is required.
 
 use std::net::{Ipv4Addr, SocketAddr};

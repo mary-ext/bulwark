@@ -1,4 +1,4 @@
-//! Blocked, rewritten, and error response synthesis.
+//! blocked, rewritten, and error response synthesis.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -10,7 +10,7 @@ use hickory_proto::op::{Message, MessageType, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, PTR, SOA, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 
-/// Builds a response shell from the query.
+/// builds a response shell from the query.
 fn base(query: &Message) -> Message {
 	let mut m = Message::new(
 		query.metadata.id,
@@ -63,7 +63,7 @@ fn qtype_of(_name: &Name, msg: &Message) -> RecordType {
 		.unwrap_or(RecordType::A)
 }
 
-/// Builds an SOA for negative caching (RFC 2308).
+/// builds an SOA for negative caching (RFC 2308).
 fn negative_soa(name: Name, ttl: u32) -> Record {
 	static MNAME: LazyLock<Name> = LazyLock::new(|| {
 		Name::from_str("fake-for-negative-caching.bulwark.invalid.")
@@ -86,7 +86,7 @@ fn negative_soa(name: Name, ttl: u32) -> Record {
 	Record::from_rdata(name, ttl, RData::SOA(soa))
 }
 
-/// Synthesize a blocked response per the configured [`BlockingMode`].
+/// synthesize a blocked response per the configured [`BlockingMode`].
 pub fn block_response(
 	query: &Message,
 	mode: BlockingMode,
@@ -115,17 +115,17 @@ pub fn block_response(
 	m
 }
 
-/// Result of rewrite synthesis.
+/// result of rewrite synthesis.
 pub enum Rewritten {
 	Done(Message),
-	/// A CNAME was inserted; resolve `target` and append A/AAAA answers.
+	/// a CNAME was inserted; resolve `target` and append A/AAAA answers.
 	ResolveCname {
 		message: Message,
 		target: Name,
 	},
 }
 
-/// Synthesize a response for a `$dnsrewrite` / hosts rewrite.
+/// synthesize a response for a `$dnsrewrite` / hosts rewrite.
 pub fn rewrite_response(query: &Message, data: &RewriteData, ttl: u32) -> Rewritten {
 	let mut m = base(query);
 	let name = qname(query);
@@ -205,7 +205,7 @@ pub fn rewrite_response(query: &Message, data: &RewriteData, ttl: u32) -> Rewrit
 	}
 }
 
-/// Builds an error response.
+/// builds an error response.
 pub fn error_response(query: &Message, rcode: ResponseCode) -> Message {
 	let mut m = base(query);
 	m.metadata.response_code = rcode;

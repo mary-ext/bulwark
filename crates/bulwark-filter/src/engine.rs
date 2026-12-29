@@ -1,11 +1,11 @@
-//! Span-backed compiled filtering engine.
+//! span-backed compiled filtering engine.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::rule::{Action, BuildRule, ClientInfo, Pattern, RewriteData, Rule, RuleMods};
 
-/// Pass-through hasher for pre-hashed integer keys.
+/// pass-through hasher for pre-hashed integer keys.
 #[derive(Default)]
 struct IdentityHasher(u64);
 
@@ -31,10 +31,10 @@ impl std::hash::Hasher for IdentityHasher {
 
 type BuildIdentityHasher = std::hash::BuildHasherDefault<IdentityHasher>;
 
-/// Sentinel for "no modifier cluster" in [`RuleRecord::mods_idx`].
+/// sentinel for "no modifier cluster" in [`RuleRecord::mods_idx`].
 const NO_MODS: u32 = u32::MAX;
 
-/// Rule kinds, stored as a `u8` tag on each record.
+/// rule kinds, stored as a `u8` tag on each record.
 mod kind {
 	pub const EXACT: u8 = 0;
 	pub const SUBDOMAIN: u8 = 1;
@@ -42,28 +42,28 @@ mod kind {
 	pub const REGEX: u8 = 3;
 }
 
-/// Fixed-size rule record indexing shared arenas.
+/// fixed-size rule record indexing shared arenas.
 #[derive(Debug, Clone)]
 struct RuleRecord {
-	/// Source-line offset in `raw_arena`.
+	/// source-line offset in `raw_arena`.
 	raw_start: u32,
-	/// For exact/subdomain rules: span start of the normalised domain in
-	/// `domain_arena`. For wildcard/regex rules: index into `regexes`.
+	/// for exact/subdomain rules: span start of the normalised domain in
+	/// `domain_arena`. for wildcard/regex rules: index into `regexes`.
 	dom_or_re: u32,
-	/// Index into `mods`, or [`NO_MODS`].
+	/// index into `mods`, or [`NO_MODS`].
 	mods_idx: u32,
-	/// Source-line length, saturated at `u16::MAX`.
+	/// source-line length, saturated at `u16::MAX`.
 	raw_len: u16,
-	/// Which loaded list this rule came from.
+	/// which loaded list this rule came from.
 	list_id: u16,
-	/// Domain length, or zero for wildcard/regex rules.
+	/// domain length, or zero for wildcard/regex rules.
 	dom_len: u8,
 	action: Action,
-	/// One of the [`kind`] tags.
+	/// one of the [`kind`] tags.
 	kind: u8,
 }
 
-/// Where a matching rule came from.
+/// where a matching rule came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchInfo {
 	pub rule: String,
@@ -71,14 +71,14 @@ pub struct MatchInfo {
 	pub rule_id: u32,
 }
 
-/// The outcome of matching a query against the rules.
+/// the outcome of matching a query against the rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-	/// Not filtered. `rule` is `Some` when an explicit `@@` exception matched.
+	/// not filtered. `rule` is `Some` when an explicit `@@` exception matched.
 	Allow { rule: Option<MatchInfo> },
-	/// The query should be blocked.
+	/// the query should be blocked.
 	Block(MatchInfo),
-	/// The response should be rewritten.
+	/// the response should be rewritten.
 	Rewrite { info: MatchInfo, data: RewriteData },
 }
 
@@ -88,7 +88,7 @@ impl Verdict {
 	}
 }
 
-/// Maps domain hashes to ranges in a flat rule-id vector.
+/// maps domain hashes to ranges in a flat rule-id vector.
 #[derive(Debug, Default)]
 struct DomainIndex {
 	map: HashMap<u64, (u32, u32), BuildIdentityHasher>,
@@ -96,7 +96,7 @@ struct DomainIndex {
 }
 
 impl DomainIndex {
-	/// Groups `(hash, rule_id)` pairs into contiguous hit ranges.
+	/// groups `(hash, rule_id)` pairs into contiguous hit ranges.
 	fn build(mut pairs: Vec<(u64, u32)>) -> Self {
 		pairs.sort_unstable_by_key(|p| p.0);
 		let mut map: HashMap<u64, (u32, u32), BuildIdentityHasher> =
@@ -130,7 +130,7 @@ impl DomainIndex {
 	}
 }
 
-/// Token-indexed and fallback wildcard/regex scans.
+/// token-indexed and fallback wildcard/regex scans.
 #[derive(Debug, Default)]
 struct ScanGroup {
 	scan_index: HashMap<u32, Vec<u32>, BuildIdentityHasher>,
@@ -156,7 +156,7 @@ impl ScanGroup {
 	}
 }
 
-/// Builds a scan group using each rule's rarest safe token.
+/// builds a scan group using each rule's rarest safe token.
 fn build_scan_group(
 	meta: Vec<(u32, Vec<u32>)>,
 	records: &[RuleRecord],
@@ -225,42 +225,42 @@ fn build_scan_group(
 	}
 }
 
-/// A compiled, read-only set of filtering rules.
+/// a compiled, read-only set of filtering rules.
 #[derive(Debug, Default)]
 pub struct FilterEngine {
 	rules: Vec<RuleRecord>,
-	/// All kept source lines, concatenated. `RuleRecord::raw_*` index into this.
+	/// all kept source lines, concatenated. `RuleRecord::raw_*` index into this.
 	raw_arena: Box<str>,
-	/// Concatenated normalized domains.
+	/// concatenated normalized domains.
 	domain_arena: Box<str>,
-	/// Modifier clusters referenced by rule records.
+	/// modifier clusters referenced by rule records.
 	mods: Vec<RuleMods>,
-	/// Compiled wildcard/regex programs, referenced by `RuleRecord::dom_or_re`.
+	/// compiled wildcard/regex programs, referenced by `RuleRecord::dom_or_re`.
 	regexes: Vec<regex::Regex>,
-	/// Shared domain hasher for build and lookup.
+	/// shared domain hasher for build and lookup.
 	dhash: ahash::RandomState,
-	/// Exact-match domain index (`hosts` entries, fully-anchored rules).
+	/// exact-match domain index (`hosts` entries, fully-anchored rules).
 	exact: DomainIndex,
-	/// Subdomain-match domain index (`||domain^`, bare domains) — matches the
+	/// subdomain-match domain index (`||domain^`, bare domains) — matches the
 	/// domain and any subdomain.
 	subdomain: DomainIndex,
-	/// Wildcard/regex rules that can override domain matches.
+	/// wildcard/regex rules that can override domain matches.
 	override_scan: ScanGroup,
-	/// Plain wildcard/regex blocks scanned after higher-priority rules.
+	/// plain wildcard/regex blocks scanned after higher-priority rules.
 	block_scan: ScanGroup,
-	/// Whether any verdict depends on the client.
+	/// whether any verdict depends on the client.
 	has_client_dependent_rules: bool,
-	/// Stable rule-set content hash.
+	/// stable rule-set content hash.
 	content_hash: u64,
 }
 
-/// Maximum patterns per fallback `RegexSet`.
+/// maximum patterns per fallback `RegexSet`.
 const FALLBACK_CHUNK: usize = 256;
 
-/// Compiled-size cap for each fallback `RegexSet` chunk (bytes).
+/// compiled-size cap for each fallback `RegexSet` chunk (bytes).
 const FALLBACK_REGEXSET_SIZE_LIMIT: usize = 16 * 1024 * 1024;
 
-/// Returns true if `domain` equals `base` or is a subdomain of it.
+/// returns true if `domain` equals `base` or is a subdomain of it.
 fn is_subdomain_of(domain: &str, base: &str) -> bool {
 	domain == base
 		|| (domain.len() > base.len()
@@ -269,7 +269,7 @@ fn is_subdomain_of(domain: &str, base: &str) -> bool {
 }
 
 impl FilterEngine {
-	/// Builds an engine from rules prepared by [`crate::list::Compiler`].
+	/// builds an engine from rules prepared by [`crate::list::Compiler`].
 	pub fn from_rules(rules: Vec<BuildRule>) -> Self {
 		let mut raw_arena = String::new();
 		let mut domain_arena = String::new();
@@ -321,7 +321,7 @@ impl FilterEngine {
 				None => NO_MODS,
 			};
 
-			// A wildcard/regex rule "overrides" if its priority can exceed a
+			// a wildcard/regex rule "overrides" if its priority can exceed a
 			// plain domain block — i.e. it is an allow (`@@`) or `$important`.
 			let override_capable = action == Action::Allow
 				|| (mods_idx != NO_MODS && mods[mods_idx as usize].important);
@@ -406,25 +406,25 @@ impl FilterEngine {
 		}
 	}
 
-	/// The original source line of a record (for `MatchInfo` / display).
+	/// the original source line of a record (for `MatchInfo` / display).
 	#[inline]
 	fn raw(&self, r: &RuleRecord) -> &str {
 		&self.raw_arena[r.raw_start as usize..r.raw_start as usize + r.raw_len as usize]
 	}
 
-	/// The normalised domain of an exact/subdomain record.
+	/// the normalised domain of an exact/subdomain record.
 	#[inline]
 	fn domain(&self, r: &RuleRecord) -> &str {
 		&self.domain_arena[r.dom_or_re as usize..r.dom_or_re as usize + r.dom_len as usize]
 	}
 
-	/// The modifier cluster of a record, if any.
+	/// the modifier cluster of a record, if any.
 	#[inline]
 	fn mods_of(&self, r: &RuleRecord) -> Option<&RuleMods> {
 		(r.mods_idx != NO_MODS).then(|| &self.mods[r.mods_idx as usize])
 	}
 
-	/// Verifies a hash-bucket candidate against its stored domain.
+	/// verifies a hash-bucket candidate against its stored domain.
 	#[inline]
 	fn domain_matches(&self, r: &RuleRecord, domain: &str) -> bool {
 		match r.kind {
@@ -434,7 +434,7 @@ impl FilterEngine {
 		}
 	}
 
-	/// Returns the rule's winner-selection priority.
+	/// returns the rule's winner-selection priority.
 	#[inline]
 	fn priority(&self, r: &RuleRecord) -> u32 {
 		let mut score = match r.action {
@@ -447,17 +447,17 @@ impl FilterEngine {
 		score
 	}
 
-	/// Whether any verdict can depend on the client.
+	/// whether any verdict can depend on the client.
 	pub fn has_client_dependent_rules(&self) -> bool {
 		self.has_client_dependent_rules
 	}
 
-	/// Stable rule-set generation hash.
+	/// stable rule-set generation hash.
 	pub fn content_hash(&self) -> u64 {
 		self.content_hash
 	}
 
-	/// Number of active rules.
+	/// number of active rules.
 	pub fn len(&self) -> usize {
 		self.rules.len()
 	}
@@ -466,7 +466,7 @@ impl FilterEngine {
 		self.rules.is_empty()
 	}
 
-	/// Approximate retained-heap breakdown for tuning.
+	/// approximate retained-heap breakdown for tuning.
 	#[doc(hidden)]
 	pub fn mem_report(&self) -> [(&'static str, usize); 5] {
 		let rec = self.rules.capacity() * std::mem::size_of::<RuleRecord>();
@@ -486,7 +486,7 @@ impl FilterEngine {
 		]
 	}
 
-	/// Wildcard/regex scan sizes for tuning.
+	/// wildcard/regex scan sizes for tuning.
 	#[doc(hidden)]
 	pub fn scan_report(&self) -> [(&'static str, usize); 2] {
 		[
@@ -495,7 +495,7 @@ impl FilterEngine {
 		]
 	}
 
-	/// Collects exact and subdomain candidates by hash.
+	/// collects exact and subdomain candidates by hash.
 	fn collect_domain(&self, domain: &str, out: &mut Vec<u32>) {
 		if !self.exact.is_empty() {
 			out.extend_from_slice(self.exact.get(self.dhash.hash_one(domain)));
@@ -512,7 +512,7 @@ impl FilterEngine {
 		}
 	}
 
-	/// Collects matching wildcard and regex rules.
+	/// collects matching wildcard and regex rules.
 	fn scan_group(&self, group: &ScanGroup, domain: &str, tokens: &[u32], out: &mut Vec<u32>) {
 		let check = |id: u32, out: &mut Vec<u32>| {
 			let r = &self.rules[id as usize];
@@ -541,7 +541,7 @@ impl FilterEngine {
 		}
 	}
 
-	/// Updates the highest-priority applicable candidate.
+	/// updates the highest-priority applicable candidate.
 	fn consider(
 		&self,
 		ids: &[u32],
@@ -564,7 +564,7 @@ impl FilterEngine {
 		}
 	}
 
-	/// Checks rule modifiers against a query.
+	/// checks rule modifiers against a query.
 	fn applicable(
 		&self,
 		r: &RuleRecord,
@@ -598,7 +598,7 @@ impl FilterEngine {
 		true
 	}
 
-	/// Match a query. `domain` is normalised (lowercased, no trailing dot);
+	/// match a query. `domain` is normalised (lowercased, no trailing dot);
 	/// `rtype` is the uppercase record type (e.g. `"A"`, `"AAAA"`).
 	pub fn check(&self, domain: &str, rtype: &str, client: &ClientInfo<'_>) -> Verdict {
 		let domain_owned;

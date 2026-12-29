@@ -2,11 +2,11 @@
 # Rust toolchain.
 rust = { version = "1.94", components = "rustfmt,clippy" }
 
-# Web toolchain.
+# web toolchain.
 node = "26"
 pnpm = "11.5.1"
 
-# Tasks. The Rust build embeds the existing `web/dist`; `dist` builds both.
+# tasks: the Rust build embeds the existing `web/dist`; `dist` builds both.
 
 [tasks.install]
 description = "Install front-end dependencies."

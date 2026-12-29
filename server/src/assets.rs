@@ -1,4 +1,4 @@
-//! Embedded web assets and SPA fallback.
+//! embedded web assets and SPA fallback.
 
 use axum::body::Body;
 use axum::extract::Path;
@@ -60,7 +60,7 @@ async fn fallback(uri: Uri) -> Response {
 	serve_path(uri.path())
 }
 
-/// Router serving the embedded UI.
+/// router serving the embedded UI.
 pub fn router() -> Router {
 	Router::new()
 		.route("/", get(index))

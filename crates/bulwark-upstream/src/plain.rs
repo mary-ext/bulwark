@@ -1,4 +1,4 @@
-//! Plain DNS transports: UDP (with TCP fallback on truncation) and TCP.
+//! plain DNS transports: UDP (with TCP fallback on truncation) and TCP.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -24,7 +24,7 @@ fn io(e: std::io::Error) -> UpstreamError {
 	UpstreamError::Io(e.to_string())
 }
 
-/// Read a 2-byte length-prefixed DNS message from a stream (TCP / DoT framing).
+/// read a 2-byte length-prefixed DNS message from a stream (TCP / DoT framing).
 pub(crate) async fn read_tcp_message<R>(stream: &mut R) -> Result<Message>
 where
 	R: tokio::io::AsyncRead + Unpin,
@@ -37,7 +37,7 @@ where
 	decode(&buf)
 }
 
-/// Write a 2-byte length-prefixed DNS message to a stream.
+/// write a 2-byte length-prefixed DNS message to a stream.
 pub(crate) async fn write_tcp_message<W>(stream: &mut W, msg: &Message) -> Result<()>
 where
 	W: tokio::io::AsyncWrite + Unpin,
@@ -46,7 +46,7 @@ where
 	write_tcp_bytes(stream, &bytes).await
 }
 
-/// Writes encoded DNS bytes with a TCP length prefix.
+/// writes encoded DNS bytes with a TCP length prefix.
 pub(crate) async fn write_tcp_bytes<W>(stream: &mut W, bytes: &[u8]) -> Result<()>
 where
 	W: tokio::io::AsyncWrite + Unpin,
@@ -61,7 +61,7 @@ where
 	Ok(())
 }
 
-/// Multiplexed connected UDP socket.
+/// multiplexed connected UDP socket.
 struct UdpConn {
 	sock: Arc<UdpSocket>,
 	pending: Pending,
@@ -92,7 +92,7 @@ impl UdpConn {
 		self.pending.lock().dead
 	}
 
-	/// Exchanges a query using a socket-local demultiplexing id.
+	/// exchanges a query using a socket-local demultiplexing id.
 	async fn exchange(&self, query: &Message) -> Result<Message> {
 		let original_id = query.metadata.id;
 		let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -127,7 +127,7 @@ impl UdpConn {
 	}
 }
 
-/// Demultiplexes UDP responses and closes an idle socket without waiters.
+/// demultiplexes UDP responses and closes an idle socket without waiters.
 async fn udp_reader_loop(sock: Arc<UdpSocket>, pending: Pending, idle_timeout: Duration) {
 	let mut buf = vec![0u8; MAX_UDP_PAYLOAD as usize];
 	loop {
@@ -155,7 +155,7 @@ async fn udp_reader_loop(sock: Arc<UdpSocket>, pending: Pending, idle_timeout: D
 	p.map.clear();
 }
 
-/// Plain DNS over UDP. Falls back to TCP automatically if the UDP response is
+/// plain DNS over UDP. falls back to TCP automatically if the UDP response is
 /// truncated.
 pub struct UdpTransport {
 	addr: SocketAddr,
@@ -174,7 +174,7 @@ impl UdpTransport {
 		}
 	}
 
-	/// Construct with a custom idle-close window (tests use a short one to drive
+	/// construct with a custom idle-close window (tests use a short one to drive
 	/// the close/redial cycle without waiting [`UPSTREAM_IDLE_TIMEOUT`]).
 	#[cfg(test)]
 	pub(crate) fn with_idle_timeout(addr: SocketAddr, idle_timeout: Duration) -> Self {
@@ -184,14 +184,14 @@ impl UdpTransport {
 		}
 	}
 
-	/// Whether the cached connection currently exists and has been marked dead
-	/// (e.g. by an idle close). Used by tests to observe the lifecycle.
+	/// whether the cached connection currently exists and has been marked dead
+	/// (e.g. by an idle close). used by tests to observe the lifecycle.
 	#[cfg(test)]
 	pub(crate) async fn cached_conn_is_dead(&self) -> bool {
 		matches!(self.conn.lock().await.as_ref(), Some(c) if c.is_dead())
 	}
 
-	/// Connects an ephemeral socket to the upstream.
+	/// connects an ephemeral socket to the upstream.
 	async fn dial(&self) -> Result<UdpSocket> {
 		let bind: SocketAddr = if self.addr.is_ipv4() {
 			"0.0.0.0:0".parse().unwrap()
@@ -203,7 +203,7 @@ impl UdpTransport {
 		Ok(sock)
 	}
 
-	/// Returns the shared live socket.
+	/// returns the shared live socket.
 	async fn connection(&self) -> Result<Arc<UdpConn>> {
 		let mut guard = self.conn.lock().await;
 		if let Some(c) = guard.as_ref() {
@@ -216,7 +216,7 @@ impl UdpTransport {
 		Ok(conn)
 	}
 
-	/// Drops the shared socket if it matches the failed one.
+	/// drops the shared socket if it matches the failed one.
 	async fn invalidate(&self, dead: &Arc<UdpConn>) {
 		let mut guard = self.conn.lock().await;
 		if matches!(guard.as_ref(), Some(c) if Arc::ptr_eq(c, dead)) {
@@ -252,7 +252,7 @@ impl Transport for UdpTransport {
 	}
 }
 
-/// Plain DNS over TCP.
+/// plain DNS over TCP.
 pub struct TcpTransport {
 	addr: SocketAddr,
 	desc: String,

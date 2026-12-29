@@ -1,4 +1,4 @@
-//! Sharded, TTL-aware DNS response cache with optional serve-stale.
+//! sharded, TTL-aware DNS response cache with optional serve-stale.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -10,45 +10,45 @@ use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
 use lru::LruCache;
 use parking_lot::Mutex;
 
-/// Default negative-cache TTL when no SOA is present.
+/// default negative-cache TTL when no SOA is present.
 const DEFAULT_NEGATIVE_TTL: u32 = 30;
 /// TTL (seconds) applied to records when serving a stale answer.
 const STALE_SERVE_TTL: u32 = 1;
-/// Snapshot format marker. Change the suffix on format changes.
+/// snapshot format marker. change the suffix on format changes.
 const SNAPSHOT_MAGIC: &[u8; 8] = b"BLWKCSN2";
 
-// Bounds allocations from corrupt snapshots.
+// bounds allocations from corrupt snapshots.
 const MAX_SNAPSHOT_WIRE_LEN: usize = 64 * 1024;
 const MAX_SNAPSHOT_ANSWERS: usize = 64;
 const MAX_SNAPSHOT_TTL_OFFSETS: usize = 256;
 
-/// Encoded responses are patched in place; unscannable responses use `Message`.
+/// encoded responses are patched in place; unscannable responses use `Message`.
 #[derive(Clone)]
 enum Stored {
 	Wire {
 		bytes: Arc<[u8]>,
-		/// Byte offsets of each RR TTL field (excludes OPT); patched per hit.
+		/// byte offsets of each RR TTL field (excludes OPT); patched per hit.
 		ttl_offsets: Arc<[u32]>,
 		rcode: ResponseCode,
-		/// Precomputed answer summaries for the query log (e.g. `"A 1.2.3.4"`).
+		/// precomputed answer summaries for the query log (e.g. `"A 1.2.3.4"`).
 		answers: Arc<[String]>,
 	},
 	Message(Arc<Message>),
 }
 
-/// Response-filter verdict keyed to a filter generation.
+/// response-filter verdict keyed to a filter generation.
 #[derive(Clone)]
 pub struct ResponseVerdict {
-	/// Filter [`content_hash`](bulwark_filter::FilterEngine::content_hash).
+	/// filter [`content_hash`](bulwark_filter::FilterEngine::content_hash).
 	pub generation: u64,
 	pub outcome: Outcome,
 }
 
-/// Whether a cached answer is blocked by the response-side filter.
+/// whether a cached answer is blocked by the response-side filter.
 #[derive(Clone)]
 pub enum Outcome {
 	Clean,
-	/// The answer is blocked; carries the matching rule for logging/attribution.
+	/// the answer is blocked; carries the matching rule for logging/attribution.
 	Block(MatchInfo),
 }
 
@@ -71,7 +71,7 @@ impl ResponseVerdict {
 struct Entry {
 	stored: Stored,
 	stored_at: Instant,
-	/// Effective (clamped) TTL in seconds.
+	/// effective (clamped) TTL in seconds.
 	ttl: u32,
 	/// `None` forces response filtering on the next hit.
 	verdict: Option<ResponseVerdict>,
@@ -83,7 +83,7 @@ impl Entry {
 	}
 }
 
-/// Response returned by a cache hit.
+/// response returned by a cache hit.
 pub enum CachedResponse {
 	Wire {
 		bytes: Vec<u8>,
@@ -93,7 +93,7 @@ pub enum CachedResponse {
 	Message(Message),
 }
 
-/// Encoded response returned while inserting a cache miss.
+/// encoded response returned while inserting a cache miss.
 pub struct InsertedWire {
 	pub bytes: Vec<u8>,
 	pub rcode: ResponseCode,
@@ -101,7 +101,7 @@ pub struct InsertedWire {
 }
 
 impl CachedResponse {
-	/// Decodes the cached response.
+	/// decodes the cached response.
 	pub fn into_message(self) -> Message {
 		match self {
 			CachedResponse::Message(m) => m,
@@ -111,27 +111,27 @@ impl CachedResponse {
 	}
 }
 
-/// Freshness of a cache hit.
+/// freshness of a cache hit.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HitFreshness {
 	Fresh,
-	/// Past TTL but within the serve-stale window: serve now, but the caller
+	/// past TTL but within the serve-stale window: serve now, but the caller
 	/// must kick off a background refresh to re-populate the entry.
 	Stale,
 }
 
 impl HitFreshness {
-	/// Whether the entry requires a background refresh.
+	/// whether the entry requires a background refresh.
 	pub fn requires_refresh(self) -> bool {
 		matches!(self, HitFreshness::Stale)
 	}
 }
 
-/// Result of a cache lookup.
+/// result of a cache lookup.
 pub struct CacheHit {
 	pub response: CachedResponse,
 	pub freshness: HitFreshness,
-	/// Cached response-filter verdict, if reusable.
+	/// cached response-filter verdict, if reusable.
 	pub verdict: Option<ResponseVerdict>,
 }
 
@@ -139,19 +139,19 @@ fn summarize(rec: &hickory_proto::rr::Record) -> String {
 	format!("{} {}", rec.record_type(), rec.data)
 }
 
-/// Live, atomically-updatable cache tuning.
+/// live, atomically-updatable cache tuning.
 pub struct CacheConfig {
 	pub enabled: AtomicBool,
 	pub min_ttl: AtomicU32,
 	/// 0 means "no upper clamp".
 	pub max_ttl: AtomicU32,
-	/// Serve-stale window; 0 disables it.
+	/// serve-stale window; 0 disables it.
 	pub stale_max_age: AtomicU32,
-	/// Stores answer summaries for query logging.
+	/// stores answer summaries for query logging.
 	pub store_summaries: AtomicBool,
 }
 
-/// Selects a power-of-two shard count near the CPU count.
+/// selects a power-of-two shard count near the CPU count.
 fn shard_count() -> usize {
 	std::thread::available_parallelism()
 		.map(|n| n.get())
@@ -160,27 +160,27 @@ fn shard_count() -> usize {
 		.clamp(8, 64)
 }
 
-/// Sharded TTL-aware DNS cache.
+/// sharded TTL-aware DNS cache.
 pub struct DnsCache {
 	shards: Box<[Mutex<LruCache<QueryKey, Entry>>]>,
-	/// Bit mask for shard selection (`shards.len()` is a power of two).
+	/// bit mask for shard selection (`shards.len()` is a power of two).
 	mask: usize,
-	/// Hasher used only for shard selection.
+	/// hasher used only for shard selection.
 	hash_builder: ahash::RandomState,
 	cfg: CacheConfig,
-	/// Total capacity across all shards (the configured value).
+	/// total capacity across all shards (the configured value).
 	capacity: AtomicUsize,
 	hits: AtomicU64,
 	misses: AtomicU64,
-	/// Hits served within the stale window.
+	/// hits served within the stale window.
 	stale_hits: AtomicU64,
-	/// Background refreshes dispatched for stale hits.
+	/// background refreshes dispatched for stale hits.
 	refreshes: AtomicU64,
-	/// Failed background refreshes.
+	/// failed background refreshes.
 	refresh_failures: AtomicU64,
 }
 
-/// Snapshot of lifetime cache counters.
+/// snapshot of lifetime cache counters.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CacheCounters {
 	pub hits: u64,
@@ -190,7 +190,7 @@ pub struct CacheCounters {
 	pub refresh_failures: u64,
 }
 
-/// Per-shard capacity for a given total, never zero.
+/// per-shard capacity for a given total, never zero.
 fn shard_cap(total: usize, shards: usize) -> std::num::NonZeroUsize {
 	std::num::NonZeroUsize::new((total / shards).max(1)).unwrap()
 }
@@ -224,13 +224,13 @@ impl DnsCache {
 		}
 	}
 
-	/// The shard a key maps to.
+	/// the shard a key maps to.
 	fn shard(&self, key: &QueryKey) -> &Mutex<LruCache<QueryKey, Entry>> {
 		let h = self.hash_builder.hash_one(key) as usize;
 		&self.shards[h & self.mask]
 	}
 
-	/// Apply new tuning at runtime (config hot-reload). Resizes if needed.
+	/// apply new tuning at runtime (config hot-reload). resizes if needed.
 	pub fn reconfigure(
 		&self,
 		enabled: bool,
@@ -261,7 +261,7 @@ impl DnsCache {
 		self.cfg.enabled.load(Ordering::Relaxed)
 	}
 
-	/// Enables answer summaries for newly inserted entries.
+	/// enables answer summaries for newly inserted entries.
 	pub fn set_store_summaries(&self, store: bool) {
 		self.cfg.store_summaries.store(store, Ordering::Relaxed);
 	}
@@ -300,7 +300,7 @@ impl DnsCache {
 		self.refresh_failures.load(Ordering::Relaxed)
 	}
 
-	/// Returns all lifetime counters.
+	/// returns all lifetime counters.
 	pub fn counters(&self) -> CacheCounters {
 		CacheCounters {
 			hits: self.hit_count(),
@@ -311,17 +311,17 @@ impl DnsCache {
 		}
 	}
 
-	/// Records a dispatched background refresh.
+	/// records a dispatched background refresh.
 	pub fn note_refresh_started(&self) {
 		self.refreshes.fetch_add(1, Ordering::Relaxed);
 	}
 
-	/// Records a failed background refresh.
+	/// records a failed background refresh.
 	pub fn note_refresh_failed(&self) {
 		self.refresh_failures.fetch_add(1, Ordering::Relaxed);
 	}
 
-	/// Restores lifetime counters.
+	/// restores lifetime counters.
 	pub fn seed_counters(&self, c: CacheCounters) {
 		self.hits.store(c.hits, Ordering::Relaxed);
 		self.misses.store(c.misses, Ordering::Relaxed);
@@ -331,18 +331,18 @@ impl DnsCache {
 			.store(c.refresh_failures, Ordering::Relaxed);
 	}
 
-	/// Resets lifetime counters.
+	/// resets lifetime counters.
 	pub fn reset_counters(&self) {
 		self.seed_counters(CacheCounters::default());
 	}
 
-	/// Returns a response with its remaining TTL and transaction id patched.
+	/// returns a response with its remaining TTL and transaction id patched.
 	pub fn get(&self, key: &QueryKey, id: u16) -> Option<CacheHit> {
 		if !self.is_enabled() {
 			return None;
 		}
 
-		// Clone shared state before patching bytes outside the shard lock.
+		// clone shared state before patching bytes outside the shard lock.
 		let (stored, ttl, freshness, verdict) = {
 			let mut map = self.shard(key).lock();
 			let Some(entry) = map.get(key) else {
@@ -404,12 +404,12 @@ impl DnsCache {
 		})
 	}
 
-	/// Inserts a raw response without a cached filter verdict.
+	/// inserts a raw response without a cached filter verdict.
 	pub fn insert(&self, key: QueryKey, message: &Message) {
 		self.insert_inner(key, message, None);
 	}
 
-	/// Inserts a raw response and client-independent filter verdict.
+	/// inserts a raw response and client-independent filter verdict.
 	pub fn insert_with_verdict(
 		&self,
 		key: QueryKey,
@@ -419,7 +419,7 @@ impl DnsCache {
 		self.insert_inner(key, message, verdict);
 	}
 
-	/// Inserts a response and returns its encoded wire form when available.
+	/// inserts a response and returns its encoded wire form when available.
 	pub fn insert_returning(
 		&self,
 		key: QueryKey,
@@ -439,7 +439,7 @@ impl DnsCache {
 			return None;
 		}
 		let ttl = self.cacheable_ttl(message)?;
-		// Unscannable responses fall back to structured storage.
+		// unscannable responses fall back to structured storage.
 		let (stored, served) = match message.to_vec() {
 			Ok(bytes) => match crate::wire::scan_ttl_offsets(&bytes) {
 				Some(offsets) => {
@@ -480,7 +480,7 @@ impl DnsCache {
 		served
 	}
 
-	/// Returns the clamped TTL for a cacheable response.
+	/// returns the clamped TTL for a cacheable response.
 	fn cacheable_ttl(&self, message: &Message) -> Option<u32> {
 		let rcode = message.metadata.response_code;
 		match rcode {
@@ -514,7 +514,7 @@ impl DnsCache {
 		Some(ttl)
 	}
 
-	/// Serializes live wire entries for restart persistence.
+	/// serializes live wire entries for restart persistence.
 	pub fn export_snapshot(&self) -> Vec<u8> {
 		let now = unix_secs();
 		let stale_max_age = self.cfg.stale_max_age.load(Ordering::Relaxed);
@@ -558,7 +558,7 @@ impl DnsCache {
 		out
 	}
 
-	/// Restores live entries from an exported snapshot.
+	/// restores live entries from an exported snapshot.
 	pub fn import_snapshot(&self, data: &[u8]) -> usize {
 		let mut r = Reader::new(data);
 		if r.take(SNAPSHOT_MAGIC.len()) != Some(SNAPSHOT_MAGIC.as_slice()) {
@@ -587,7 +587,7 @@ impl DnsCache {
 				stored: parsed.stored,
 				stored_at,
 				ttl: parsed.ttl,
-				// Filter generations do not survive restarts.
+				// filter generations do not survive restarts.
 				verdict: None,
 			};
 			self.shard(&parsed.key).lock().put(parsed.key, entry);
@@ -604,7 +604,7 @@ fn unix_secs() -> u64 {
 		.unwrap_or(0)
 }
 
-/// Appends a wire entry using little-endian length prefixes.
+/// appends a wire entry using little-endian length prefixes.
 #[allow(clippy::too_many_arguments)]
 fn write_record(
 	out: &mut Vec<u8>,
@@ -646,7 +646,7 @@ struct ParsedEntry {
 	stored: Stored,
 }
 
-/// Parses one snapshot record.
+/// parses one snapshot record.
 fn read_record(r: &mut Reader) -> Option<ParsedEntry> {
 	let name_len = r.u16()? as usize;
 	let name = String::from_utf8_lossy(r.take(name_len)?).into_owned();
@@ -679,7 +679,7 @@ fn read_record(r: &mut Reader) -> Option<ParsedEntry> {
 		return None;
 	}
 	let wire = r.take(wire_len)?;
-	// Do not install bytes under a mismatched cache key.
+	// do not install bytes under a mismatched cache key.
 	if !wire_matches_key(wire, &key) {
 		return None;
 	}
@@ -710,7 +710,7 @@ fn read_record(r: &mut Reader) -> Option<ParsedEntry> {
 	})
 }
 
-/// Checks that snapshot wire bytes answer their stored key.
+/// checks that snapshot wire bytes answer their stored key.
 fn wire_matches_key(bytes: &[u8], key: &QueryKey) -> bool {
 	match Message::from_vec(bytes) {
 		Ok(msg) => msg.queries.first().is_some_and(|q| {
@@ -722,7 +722,7 @@ fn wire_matches_key(bytes: &[u8], key: &QueryKey) -> bool {
 	}
 }
 
-/// Bounds-checked forward-only byte reader.
+/// bounds-checked forward-only byte reader.
 struct Reader<'a> {
 	data: &'a [u8],
 	pos: usize,
@@ -757,7 +757,7 @@ impl<'a> Reader<'a> {
 	}
 }
 
-/// Derives a negative-cache TTL from an SOA.
+/// derives a negative-cache TTL from an SOA.
 fn negative_ttl(message: &Message) -> u32 {
 	use hickory_proto::rr::RData;
 	for rec in &message.authorities {
@@ -769,7 +769,7 @@ fn negative_ttl(message: &Message) -> u32 {
 	DEFAULT_NEGATIVE_TTL
 }
 
-/// Clone a message with all record TTLs set to `ttl`.
+/// clone a message with all record TTLs set to `ttl`.
 fn adjust_ttls(message: &Message, ttl: u32) -> Message {
 	let mut m = message.clone();
 	for r in m.answers.iter_mut() {

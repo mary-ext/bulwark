@@ -1,4 +1,4 @@
-//! Query log types and writer channel.
+//! query log types and writer channel.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,23 +7,23 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use serde::{Deserialize, Serialize};
 
-/// Query outcome and associated data.
+/// query outcome and associated data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum QueryAction {
-	/// Resolved via an upstream.
+	/// resolved via an upstream.
 	Forwarded { upstream: String },
-	/// Served from cache.
+	/// served from cache.
 	Cached,
-	/// Blocked by a filtering rule.
+	/// blocked by a filtering rule.
 	Blocked { rule: String, list_id: u32 },
-	/// Rewritten by a rule (`$dnsrewrite` / hosts IP).
+	/// rewritten by a rule (`$dnsrewrite` / hosts IP).
 	Rewritten { rule: String, list_id: u32 },
-	/// An error response (e.g. SERVFAIL) was returned.
+	/// an error response (e.g. SERVFAIL) was returned.
 	Error,
 }
 
-/// One logged query.
+/// one logged query.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryLogEntry {
 	pub id: u64,
@@ -31,22 +31,22 @@ pub struct QueryLogEntry {
 	pub time_ms: i64,
 	pub client_ip: String,
 	pub question: String,
-	/// Record type label.
+	/// record type label.
 	pub qtype: Cow<'static, str>,
-	/// Outcome, flattened under the `action` discriminator.
+	/// outcome, flattened under the `action` discriminator.
 	#[serde(flatten)]
 	pub action: QueryAction,
-	/// Whether an `@@` exception matched.
+	/// whether an `@@` exception matched.
 	pub allowlisted: bool,
-	/// Response code label.
+	/// response code label.
 	pub rcode: Cow<'static, str>,
-	/// Short answer summaries, such as `A 1.2.3.4`.
+	/// short answer summaries, such as `A 1.2.3.4`.
 	pub answers: Arc<[String]>,
 	pub elapsed_ms: f64,
 }
 
 impl QueryLogEntry {
-	/// Creates an entry for the caller to fill.
+	/// creates an entry for the caller to fill.
 	pub fn empty() -> Self {
 		Self {
 			id: 0,
@@ -66,7 +66,7 @@ impl QueryLogEntry {
 		matches!(self.action, QueryAction::Blocked { .. }) && !self.allowlisted
 	}
 
-	/// The rule text that matched, if the query was blocked or rewritten.
+	/// the rule text that matched, if the query was blocked or rewritten.
 	pub fn rule(&self) -> Option<&str> {
 		match &self.action {
 			QueryAction::Blocked { rule, .. } | QueryAction::Rewritten { rule, .. } => Some(rule),
@@ -74,7 +74,7 @@ impl QueryLogEntry {
 		}
 	}
 
-	/// The filter list responsible, if the query was blocked or rewritten.
+	/// the filter list responsible, if the query was blocked or rewritten.
 	pub fn list_id(&self) -> Option<u32> {
 		match self.action {
 			QueryAction::Blocked { list_id, .. } | QueryAction::Rewritten { list_id, .. } => {
@@ -84,7 +84,7 @@ impl QueryLogEntry {
 		}
 	}
 
-	/// The upstream used, if the query was forwarded.
+	/// the upstream used, if the query was forwarded.
 	pub fn upstream(&self) -> Option<&str> {
 		match &self.action {
 			QueryAction::Forwarded { upstream } => Some(upstream),
@@ -92,39 +92,39 @@ impl QueryLogEntry {
 		}
 	}
 
-	/// True if the query was served from cache.
+	/// true if the query was served from cache.
 	pub fn cached(&self) -> bool {
 		matches!(self.action, QueryAction::Cached)
 	}
 }
 
-/// Filter for querying the log.
+/// filter for querying the log.
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct LogFilter {
-	/// Case-insensitive substring match on the question name.
+	/// case-insensitive substring match on the question name.
 	pub search: Option<String>,
-	/// Match a specific client (IP or name).
+	/// match a specific client (IP or name).
 	pub client: Option<String>,
-	/// Only blocked entries.
+	/// only blocked entries.
 	pub blocked_only: bool,
 }
 
-/// A page of log results.
+/// a page of log results.
 #[derive(Debug, Serialize)]
 pub struct LogPage {
 	pub entries: Vec<QueryLogEntry>,
-	/// Total entries matching the filter (across all pages), for pagination.
+	/// total entries matching the filter (across all pages), for pagination.
 	pub total: usize,
 }
 
-/// Send-side gate for the query-log writer.
+/// send-side gate for the query-log writer.
 pub struct QueryLog {
 	enabled: std::sync::atomic::AtomicBool,
-	/// Omits client IPs from stored entries.
+	/// omits client IPs from stored entries.
 	anonymize: std::sync::atomic::AtomicBool,
-	/// Entries dropped because the writer channel was full.
+	/// entries dropped because the writer channel was full.
 	dropped: AtomicU64,
-	/// Bounded background-writer channel.
+	/// bounded background-writer channel.
 	sink: ArcSwapOption<tokio::sync::mpsc::Sender<QueryLogEntry>>,
 }
 
@@ -138,7 +138,7 @@ impl QueryLog {
 		}
 	}
 
-	/// Attach the writer sink. Entries pushed afterwards are sent here.
+	/// attach the writer sink. entries pushed afterwards are sent here.
 	pub fn set_sink(&self, tx: tokio::sync::mpsc::Sender<QueryLogEntry>) {
 		self.sink.store(Some(Arc::new(tx)));
 	}
@@ -154,7 +154,7 @@ impl QueryLog {
 		self.enabled.load(std::sync::atomic::Ordering::Relaxed)
 	}
 
-	/// Tries to send an entry without blocking the DNS path.
+	/// tries to send an entry without blocking the DNS path.
 	pub fn push(&self, mut entry: QueryLogEntry) {
 		if !self.is_enabled() {
 			return;

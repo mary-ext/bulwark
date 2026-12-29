@@ -1,6 +1,6 @@
-//! Transport idle-footprint and burst-latency probe.
+//! transport idle-footprint and burst-latency probe.
 //!
-//! Run with `cargo run --release --example transport_footprint -p bulwark`.
+//! run with `cargo run --release --example transport_footprint -p bulwark`.
 
 use std::net::Ipv4Addr;
 use std::str::FromStr;

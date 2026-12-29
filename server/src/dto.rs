@@ -10,7 +10,7 @@ use bulwark_upstream::spec::TransportKind;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-/// A name + count pair for top-N lists.
+/// a name + count pair for top-N lists.
 #[derive(Serialize, ToSchema)]
 pub struct TopEntryDto {
 	pub name: String,
@@ -26,7 +26,7 @@ impl From<TopEntry> for TopEntryDto {
 	}
 }
 
-/// A point in the hourly time series.
+/// a point in the hourly time series.
 #[derive(Serialize, ToSchema)]
 pub struct SeriesPointDto {
 	pub hour: i64,
@@ -46,7 +46,7 @@ impl From<SeriesPoint> for SeriesPointDto {
 	}
 }
 
-/// Approximate latency percentiles (milliseconds).
+/// approximate latency percentiles (milliseconds).
 #[derive(Serialize, ToSchema)]
 pub struct LatencyPercentilesDto {
 	pub p50: f64,
@@ -64,7 +64,7 @@ impl From<LatencyPercentiles> for LatencyPercentilesDto {
 	}
 }
 
-/// A statistics snapshot plus the current cache entry count.
+/// a statistics snapshot plus the current cache entry count.
 #[derive(Serialize, ToSchema)]
 pub struct StatsResponse {
 	pub total: u64,
@@ -82,15 +82,15 @@ pub struct StatsResponse {
 	pub upstream_latency_pct: HashMap<String, LatencyPercentilesDto>,
 	pub series: Vec<SeriesPointDto>,
 	pub cache_size: usize,
-	/// Lifetime fresh and stale cache hits.
+	/// lifetime fresh and stale cache hits.
 	pub cache_hits: u64,
-	/// Cache lookups that found nothing servable and went upstream.
+	/// cache lookups that found nothing servable and went upstream.
 	pub cache_misses: u64,
-	/// Stale hits that triggered background refreshes.
+	/// stale hits that triggered background refreshes.
 	pub cache_stale_hits: u64,
-	/// Background refreshes dispatched upstream.
+	/// background refreshes dispatched upstream.
 	pub cache_refreshes: u64,
-	/// Background refreshes that failed to resolve upstream.
+	/// background refreshes that failed to resolve upstream.
 	pub cache_refresh_failures: u64,
 }
 
@@ -129,7 +129,7 @@ impl StatsResponse {
 	}
 }
 
-/// Flattened query-log entry for the API.
+/// flattened query-log entry for the API.
 #[derive(Serialize, ToSchema)]
 pub struct LogEntryView {
 	pub id: u64,
@@ -139,30 +139,30 @@ pub struct LogEntryView {
 	pub client_name: Option<String>,
 	pub question: String,
 	pub qtype: String,
-	/// One of `forwarded`, `cached`, `blocked`, `rewritten`, or `error`.
+	/// one of `forwarded`, `cached`, `blocked`, `rewritten`, or `error`.
 	pub action: String,
-	/// Upstream that answered (forwarded queries only).
+	/// upstream that answered (forwarded queries only).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub upstream: Option<String>,
-	/// Matching rule text (blocked/rewritten queries only).
+	/// matching rule text (blocked/rewritten queries only).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub rule: Option<String>,
-	/// Filter list id responsible (blocked/rewritten queries only).
+	/// filter list id responsible (blocked/rewritten queries only).
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub list_id: Option<u32>,
-	/// True if an `@@` exception allowed an otherwise-blocked query.
+	/// true if an `@@` exception allowed an otherwise-blocked query.
 	pub allowlisted: bool,
 	pub rcode: String,
-	/// Short summary of answer records (e.g. `["A 1.2.3.4"]`).
+	/// short summary of answer records (e.g. `["A 1.2.3.4"]`).
 	pub answers: Vec<String>,
 	pub elapsed_ms: f64,
-	/// Matching filter-list name.
+	/// matching filter-list name.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub list_name: Option<String>,
 }
 
 impl LogEntryView {
-	/// Builds a row using the client's current display name.
+	/// builds a row using the client's current display name.
 	pub fn new(e: QueryLogEntry, list_name: Option<String>, client_name: Option<String>) -> Self {
 		let (action, upstream, rule, list_id) = match e.action {
 			QueryAction::Forwarded { upstream } => ("forwarded", Some(upstream), None, None),
@@ -193,15 +193,15 @@ impl LogEntryView {
 	}
 }
 
-/// A page of query-log entries.
+/// a page of query-log entries.
 #[derive(Serialize, ToSchema)]
 pub struct QueryLogResponse {
 	pub entries: Vec<LogEntryView>,
-	/// Total entries matching the filter (across all pages), for pagination.
+	/// total entries matching the filter (across all pages), for pagination.
 	pub total: usize,
 }
 
-/// The wire protocol used to reach an upstream.
+/// the wire protocol used to reach an upstream.
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum TransportKindDto {
@@ -224,7 +224,7 @@ impl From<TransportKind> for TransportKindDto {
 	}
 }
 
-/// Per-upstream statistics for the UI.
+/// per-upstream statistics for the UI.
 #[derive(Serialize, ToSchema)]
 pub struct UpstreamStatDto {
 	pub spec: String,

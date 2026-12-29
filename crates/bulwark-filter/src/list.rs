@@ -1,4 +1,4 @@
-//! Filter-list compilation.
+//! filter-list compilation.
 
 use std::collections::HashSet;
 
@@ -8,20 +8,20 @@ use crate::engine::FilterEngine;
 use crate::parser::{parse_line, Parsed};
 use crate::rule::{Action, BuildRule, Pattern};
 
-/// Per-list statistics gathered while compiling.
+/// per-list statistics gathered while compiling.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ListStats {
 	pub list_id: u32,
 	pub name: String,
-	/// Total non-empty, non-comment lines that produced rules.
+	/// total non-empty, non-comment lines that produced rules.
 	pub rules: usize,
-	/// Lines skipped because they carried only unsupported (HTTP) modifiers.
+	/// lines skipped because they carried only unsupported (HTTP) modifiers.
 	pub unsupported: usize,
-	/// Lines that failed to parse.
+	/// lines that failed to parse.
 	pub errors: usize,
 }
 
-/// Accumulates rules from one or more lists, resolves `$badfilter`, and builds a
+/// accumulates rules from one or more lists, resolves `$badfilter`, and builds a
 /// [`FilterEngine`].
 #[derive(Default)]
 pub struct Compiler {
@@ -35,7 +35,7 @@ impl Compiler {
 		Self::default()
 	}
 
-	/// Parse and add every line of `text` as belonging to list `list_id`.
+	/// parse and add every line of `text` as belonging to list `list_id`.
 	pub fn add_list(&mut self, list_id: u32, name: &str, text: &str) -> ListStats {
 		let mut stats = ListStats {
 			list_id,
@@ -64,7 +64,7 @@ impl Compiler {
 		stats
 	}
 
-	/// Builds an engine after applying `$badfilter` and deduplication.
+	/// builds an engine after applying `$badfilter` and deduplication.
 	pub fn build(self) -> (FilterEngine, Vec<ListStats>) {
 		let Compiler {
 			rules,
@@ -82,7 +82,7 @@ impl Compiler {
 	}
 }
 
-/// Removes plain blocks covered by an unmodified ancestor subdomain block.
+/// removes plain blocks covered by an unmodified ancestor subdomain block.
 fn prune_redundant(active: &mut Vec<BuildRule>) {
 	let subsumers: HashSet<&str> = active
 		.iter()
@@ -133,7 +133,7 @@ fn is_redundant(br: &BuildRule, subsumers: &HashSet<&str>) -> bool {
 	false
 }
 
-/// Convenience: compile a single list's text into an engine.
+/// convenience: compile a single list's text into an engine.
 pub fn compile_one(text: &str) -> FilterEngine {
 	let mut c = Compiler::new();
 	c.add_list(0, "inline", text);

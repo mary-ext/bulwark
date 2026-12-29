@@ -1,4 +1,4 @@
-//! Transport interface and shared wire helpers.
+//! transport interface and shared wire helpers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,10 +12,10 @@ use tokio::sync::oneshot;
 
 use crate::error::{Result, UpstreamError};
 
-/// Shared idle timeout for persistent upstream connections.
+/// shared idle timeout for persistent upstream connections.
 pub(crate) const UPSTREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// In-flight waiters and connection liveness under one lock.
+/// in-flight waiters and connection liveness under one lock.
 #[derive(Default)]
 pub(crate) struct PendingState {
 	pub(crate) map: HashMap<u16, oneshot::Sender<Message>>,
@@ -24,7 +24,7 @@ pub(crate) struct PendingState {
 
 pub(crate) type Pending = Arc<SyncMutex<PendingState>>;
 
-/// Removes a cancelled in-flight query.
+/// removes a cancelled in-flight query.
 pub(crate) struct PendingGuard {
 	pub(crate) pending: Pending,
 	pub(crate) id: u16,
@@ -36,30 +36,30 @@ impl Drop for PendingGuard {
 	}
 }
 
-/// A single upstream transport.
+/// a single upstream transport.
 pub trait Transport: Send + Sync {
-	/// Sends one query without mutating it.
+	/// sends one query without mutating it.
 	fn query<'a>(&'a self, query: &'a Message) -> BoxFuture<'a, Result<Message>>;
 
-	/// Human-readable description for logs.
+	/// human-readable description for logs.
 	fn describe(&self) -> &str;
 }
 
-/// The identity of a DNS question, used as the cache & single-flight key.
+/// the identity of a DNS question, used as the cache & single-flight key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct QueryKey {
-	/// Lowercased, dot-terminated query name.
+	/// lowercased, dot-terminated query name.
 	pub name: String,
 	pub rtype: RecordType,
 	pub class: DNSClass,
 	/// EDNS DNSSEC-OK bit.
 	pub dnssec_ok: bool,
-	/// Header checking-disabled bit.
+	/// header checking-disabled bit.
 	pub checking_disabled: bool,
 }
 
 impl QueryKey {
-	/// Extract the key from the first question of a message.
+	/// extract the key from the first question of a message.
 	pub fn from_message(msg: &Message) -> Option<Self> {
 		let q = msg.queries.first()?;
 		Some(QueryKey {
@@ -72,15 +72,15 @@ impl QueryKey {
 	}
 }
 
-/// Whether the message's EDNS OPT record has the DNSSEC-OK (DO) bit set.
+/// whether the message's EDNS OPT record has the DNSSEC-OK (DO) bit set.
 pub fn dnssec_ok(msg: &Message) -> bool {
 	msg.edns.as_ref().is_some_and(|e| e.flags().dnssec_ok)
 }
 
-/// Maximum advertised EDNS UDP payload.
+/// maximum advertised EDNS UDP payload.
 pub(crate) const MAX_UDP_PAYLOAD: u16 = 4096;
 
-/// Drops unkeyed EDNS options and clamps the advertised payload.
+/// drops unkeyed EDNS options and clamps the advertised payload.
 pub fn normalize_upstream_edns(msg: &mut Message) {
 	let Some(edns) = msg.edns.as_ref() else {
 		return;
@@ -97,18 +97,18 @@ pub fn normalize_upstream_edns(msg: &mut Message) {
 	msg.set_edns(clean);
 }
 
-/// Encode a DNS message to wire format.
+/// encode a DNS message to wire format.
 pub fn encode(msg: &Message) -> Result<Vec<u8>> {
 	msg.to_vec()
 		.map_err(|e| UpstreamError::Proto(e.to_string()))
 }
 
-/// Decode a DNS message from wire format.
+/// decode a DNS message from wire format.
 pub fn decode(bytes: &[u8]) -> Result<Message> {
 	Message::from_vec(bytes).map_err(|e| UpstreamError::Proto(e.to_string()))
 }
 
-/// Checks a response id and first question against its query.
+/// checks a response id and first question against its query.
 pub fn matches_query(query: &Message, response: &Message) -> bool {
 	if query.metadata.id != response.metadata.id {
 		return false;

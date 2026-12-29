@@ -1,4 +1,4 @@
-//! Sharded query statistics and persistence.
+//! sharded query statistics and persistence.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -11,10 +11,10 @@ use crate::cache::CacheCounters;
 use crate::clients::ClientMatcher;
 use crate::querylog::{QueryAction, QueryLogEntry};
 
-/// Maximum distinct keys retained across top-N estimators.
+/// maximum distinct keys retained across top-N estimators.
 const TOPK_KEYS: usize = 4_096;
 
-/// Latency histogram bucket upper-bounds in milliseconds (last bucket = +inf).
+/// latency histogram bucket upper-bounds in milliseconds (last bucket = +inf).
 const LATENCY_BUCKETS_MS: &[f64] = &[1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
 
 fn hist_index(ms: f64) -> usize {
@@ -41,7 +41,7 @@ struct StatsInner {
 	rewritten: u64,
 	errors: u64,
 
-	/// Whole-query latency histogram excluding errors.
+	/// whole-query latency histogram excluding errors.
 	#[serde(default)]
 	proc_time_hist: Vec<u64>,
 
@@ -50,18 +50,18 @@ struct StatsInner {
 	resolved_domains: HeavyHitters,
 	blocked_domains: HeavyHitters,
 	clients: HeavyHitters,
-	// Upstream maps share exact keys.
+	// upstream maps share exact keys.
 	upstreams: HashMap<String, u64>,
 	upstream_rtt_sum: HashMap<String, f64>,
 	upstream_rtt_count: HashMap<String, u64>,
-	/// Per-upstream latency histograms.
+	/// per-upstream latency histograms.
 	#[serde(default)]
 	upstream_latency_hist: HashMap<String, Vec<u64>>,
 
 	#[serde(default)]
 	series: Vec<Bucket>,
 
-	// Cache counters are stored here only for persistence.
+	// cache counters are stored here only for persistence.
 	#[serde(default)]
 	cache_hits: u64,
 	#[serde(default)]
@@ -75,7 +75,7 @@ struct StatsInner {
 }
 
 impl StatsInner {
-	/// Merges another shard into this snapshot accumulator.
+	/// merges another shard into this snapshot accumulator.
 	fn merge_from(&mut self, other: &StatsInner) {
 		self.total += other.total;
 		self.blocked += other.blocked;
@@ -138,7 +138,7 @@ fn bump(map: &mut HashMap<String, u64>, key: &str, by: u64, cap: usize) {
 	}
 }
 
-/// Bounded Space-Saving frequency estimator.
+/// bounded Space-Saving frequency estimator.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 struct HeavyHitters {
@@ -146,7 +146,7 @@ struct HeavyHitters {
 }
 
 impl HeavyHitters {
-	/// Record `by` observations of `key`, holding the live key set at `cap`.
+	/// record `by` observations of `key`, holding the live key set at `cap`.
 	fn bump(&mut self, key: &str, by: u64, cap: usize) {
 		if let Some(v) = self.counts.get_mut(key) {
 			*v += by;
@@ -156,7 +156,7 @@ impl HeavyHitters {
 			self.counts.insert(key.to_string(), by);
 			return;
 		}
-		// New keys inherit the evicted minimum count.
+		// new keys inherit the evicted minimum count.
 		if let Some((min_key, min_val)) = self
 			.counts
 			.iter()
@@ -168,7 +168,7 @@ impl HeavyHitters {
 		}
 	}
 
-	/// Merges counts into a transient snapshot accumulator.
+	/// merges counts into a transient snapshot accumulator.
 	fn merge_from(&mut self, other: &HeavyHitters) {
 		for (k, v) in &other.counts {
 			*self.counts.entry(k.clone()).or_insert(0) += v;
@@ -176,7 +176,7 @@ impl HeavyHitters {
 	}
 }
 
-/// Selects a power-of-two shard count near the CPU count.
+/// selects a power-of-two shard count near the CPU count.
 fn shard_count() -> usize {
 	let n = std::thread::available_parallelism()
 		.map(|n| n.get())
@@ -184,7 +184,7 @@ fn shard_count() -> usize {
 	n.next_power_of_two().clamp(1, 64)
 }
 
-/// Returns a stable shard slot for the current thread.
+/// returns a stable shard slot for the current thread.
 fn thread_slot() -> usize {
 	static NEXT: AtomicUsize = AtomicUsize::new(0);
 	thread_local! {
@@ -193,15 +193,15 @@ fn thread_slot() -> usize {
 	SLOT.with(|s| s.get())
 }
 
-/// Aggregated statistics, split into per-CPU shards to avoid lock contention.
+/// aggregated statistics, split into per-CPU shards to avoid lock contention.
 pub struct Stats {
 	shards: Vec<Mutex<StatsInner>>,
-	/// Bit mask for shard selection (`shards.len()` is a power of two).
+	/// bit mask for shard selection (`shards.len()` is a power of two).
 	mask: usize,
-	/// Per-shard distinct-key cap for the top-N maps.
+	/// per-shard distinct-key cap for the top-N maps.
 	key_cap: usize,
 	enabled: AtomicBool,
-	/// Disables per-client counters.
+	/// disables per-client counters.
 	anonymize: AtomicBool,
 	max_buckets: AtomicUsize,
 }
@@ -220,7 +220,7 @@ impl Stats {
 		}
 	}
 
-	/// The shard this thread records into.
+	/// the shard this thread records into.
 	fn shard(&self) -> &Mutex<StatsInner> {
 		&self.shards[thread_slot() & self.mask]
 	}
@@ -242,7 +242,7 @@ impl Stats {
 		self.enabled.load(Ordering::Relaxed)
 	}
 
-	/// Records a completed query and optional upstream RTT.
+	/// records a completed query and optional upstream RTT.
 	pub fn record(&self, entry: &QueryLogEntry, upstream_rtt_ms: Option<f64>) {
 		if !self.is_enabled() {
 			return;
@@ -270,7 +270,7 @@ impl Stats {
 			s.blocked += 1;
 		}
 
-		// Errors have a separate signal and do not skew latency.
+		// errors have a separate signal and do not skew latency.
 		if !matches!(entry.action, QueryAction::Error) {
 			if s.proc_time_hist.is_empty() {
 				s.proc_time_hist = vec![0; LATENCY_BUCKETS_MS.len() + 1];
@@ -334,7 +334,7 @@ impl Stats {
 		}
 	}
 
-	/// Resets all statistics.
+	/// resets all statistics.
 	pub fn reset(&self) {
 		for shard in &self.shards {
 			let mut inner = shard.lock();
@@ -342,7 +342,7 @@ impl Stats {
 		}
 	}
 
-	/// Merges all shards into an approximate snapshot.
+	/// merges all shards into an approximate snapshot.
 	fn merged(&self) -> StatsInner {
 		let mut acc = StatsInner::default();
 		for shard in &self.shards {
@@ -357,7 +357,7 @@ impl Stats {
 		acc
 	}
 
-	/// Builds an API snapshot with current client names.
+	/// builds an API snapshot with current client names.
 	pub fn snapshot(&self, top_n: usize, clients: &ClientMatcher) -> StatsSummary {
 		let s = self.merged();
 		let proc_total: u64 = s.proc_time_hist.iter().sum();
@@ -407,7 +407,7 @@ impl Stats {
 		}
 	}
 
-	/// Serializes statistics and cache counters.
+	/// serializes statistics and cache counters.
 	pub fn export(&self, cache: CacheCounters) -> String {
 		let mut merged = self.merged();
 		merged.cache_hits = cache.hits;
@@ -418,7 +418,7 @@ impl Stats {
 		serde_json::to_string(&merged).unwrap_or_default()
 	}
 
-	/// Restores statistics and returns persisted cache counters.
+	/// restores statistics and returns persisted cache counters.
 	pub fn import(&self, json: &str) -> CacheCounters {
 		let Ok(loaded) = serde_json::from_str::<StatsInner>(json) else {
 			return CacheCounters::default();
@@ -442,7 +442,7 @@ impl Stats {
 	}
 }
 
-/// Inclusive lower / exclusive upper bound (ms) of histogram bucket `i`. The
+/// inclusive lower / exclusive upper bound (ms) of histogram bucket `i`. the
 /// final bucket is unbounded above (`+inf`).
 fn bucket_bounds(i: usize) -> (f64, f64) {
 	let lower = if i == 0 {
@@ -454,7 +454,7 @@ fn bucket_bounds(i: usize) -> (f64, f64) {
 	(lower, upper)
 }
 
-/// Approximates a histogram quantile by bucket interpolation.
+/// approximates a histogram quantile by bucket interpolation.
 fn quantile(hist: &[u64], total: u64, q: f64) -> f64 {
 	if total == 0 {
 		return 0.0;
@@ -500,7 +500,7 @@ fn top_n_of(map: &HashMap<String, u64>, n: usize) -> Vec<TopEntry> {
 	v
 }
 
-/// Resolves stored IP counts to current client names.
+/// resolves stored IP counts to current client names.
 fn top_clients_resolved(
 	counts: &HashMap<String, u64>,
 	clients: &ClientMatcher,
@@ -523,14 +523,14 @@ fn top_clients_resolved(
 	v
 }
 
-/// A name + count pair for top-N lists.
+/// a name + count pair for top-N lists.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopEntry {
 	pub name: String,
 	pub count: u64,
 }
 
-/// A point in the hourly time series.
+/// a point in the hourly time series.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeriesPoint {
 	pub hour: i64,
@@ -539,7 +539,7 @@ pub struct SeriesPoint {
 	pub cached: u64,
 }
 
-/// A snapshot of statistics for the API.
+/// a snapshot of statistics for the API.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatsSummary {
 	pub total: u64,
@@ -548,10 +548,10 @@ pub struct StatsSummary {
 	pub rewritten: u64,
 	pub errors: u64,
 	pub block_rate: f64,
-	/// p95 of successful-query processing latency (ms). Excludes errored queries
+	/// p95 of successful-query processing latency (ms). excludes errored queries
 	/// and ignores the top 5% tail, so transient upstream failures don't skew it.
 	pub p95_processing_ms: f64,
-	/// Most-resolved (non-blocked) query names.
+	/// most-resolved (non-blocked) query names.
 	pub top_resolved_domains: Vec<TopEntry>,
 	pub top_blocked_domains: Vec<TopEntry>,
 	pub top_clients: Vec<TopEntry>,
@@ -561,8 +561,8 @@ pub struct StatsSummary {
 	pub series: Vec<SeriesPoint>,
 }
 
-/// Approximate latency percentiles (milliseconds) derived from a bucketed
-/// histogram. Accuracy is bounded by the histogram bucket widths.
+/// approximate latency percentiles (milliseconds) derived from a bucketed
+/// histogram. accuracy is bounded by the histogram bucket widths.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LatencyPercentiles {
 	pub p50: f64,

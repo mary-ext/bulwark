@@ -1,8 +1,8 @@
-//! Upstream errors.
+//! upstream errors.
 
 use std::sync::Arc;
 
-/// Errors that can occur talking to an upstream resolver.
+/// errors that can occur talking to an upstream resolver.
 #[derive(Debug, thiserror::Error, Clone)]
 pub enum UpstreamError {
 	#[error("timed out")]
@@ -31,6 +31,6 @@ pub enum UpstreamError {
 
 pub type Result<T> = std::result::Result<T, UpstreamError>;
 
-/// Shared (cloneable) error used by the single-flight machinery, where one
+/// shared (cloneable) error used by the single-flight machinery, where one
 /// computed result is handed to many awaiting callers.
 pub type SharedResult<T> = std::result::Result<T, Arc<UpstreamError>>;

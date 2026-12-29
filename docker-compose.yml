@@ -17,6 +17,6 @@ volumes:
   bulwark-data:
 
 networks:
-  # Enable IPv6 upstream access.
+  # enable IPv6 upstream access.
   default:
     enable_ipv6: true
