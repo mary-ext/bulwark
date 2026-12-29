@@ -7,25 +7,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
-use bulwark_upstream::tlsconf::test_roots::add_trust_root;
 use bulwark_wire::consts::TYPE_A;
 use bulwark_wire::query::QueryKey;
 use hickory_proto::op::{Message, MessageType};
-use rustls_pki_types::PrivateKeyDer;
 use tokio::net::UdpSocket;
 
+use common::Cert;
+
+mod common;
+
 fn server_endpoint() -> quinn::Endpoint {
-	let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-	add_trust_root(cert.cert.der().clone());
-	let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
-	let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-	let mut tls = rustls::ServerConfig::builder_with_provider(provider)
-		.with_protocol_versions(&[&rustls::version::TLS13])
-		.unwrap()
-		.with_no_client_auth()
-		.with_single_cert(vec![cert.cert.der().clone()], key)
-		.unwrap();
-	tls.alpn_protocols = vec![b"doq".to_vec()];
+	let tls = Cert::generate().trust().server_tls(&[b"doq"]);
 	let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap();
 	let config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
 	quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap()

@@ -1,15 +1,16 @@
 //! downloads filter lists from servers that redirect, fail, and misbehave.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use bulwark::fetch::fetch_list;
-use bulwark_upstream::tlsconf::test_roots::add_trust_root;
-use rustls_pki_types::PrivateKeyDer;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
+
+use common::Cert;
+
+mod common;
 
 const LIST: &str = "||ads.test^\n";
 
@@ -131,22 +132,13 @@ async fn rejects_unusable_urls() {
 
 #[tokio::test]
 async fn https_checks_certificates() {
-	let tls_server = async |trusted: bool| {
-		let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-		if trusted {
-			add_trust_root(cert.cert.der().clone());
-		}
-		let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
-		let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-		let config = rustls::ServerConfig::builder_with_provider(provider)
-			.with_safe_default_protocol_versions()
-			.unwrap()
-			.with_no_client_auth()
-			.with_single_cert(vec![cert.cert.der().clone()], key)
-			.unwrap();
-		spawn_server(Some(TlsAcceptor::from(Arc::new(config)))).await
-	};
-	let (trusted, untrusted) = (tls_server(true).await, tls_server(false).await);
+	// both exist before the first connection reads the trusted ones.
+	let certs = [Cert::generate().trust(), Cert::generate()];
+	let [trusted, untrusted] = certs.map(|cert| TlsAcceptor::from(cert.server_tls(&[])));
+	let (trusted, untrusted) = (
+		spawn_server(Some(trusted)).await,
+		spawn_server(Some(untrusted)).await,
+	);
 	let fetch_from = async |addr| fetch(&format!("https://{addr}/list")).await;
 	assert_eq!(fetch_from(trusted).await.unwrap(), LIST);
 	let error = fetch_from(untrusted).await.unwrap_err();

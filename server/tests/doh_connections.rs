@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,7 +12,6 @@ use bulwark_upstream::doh::DohTransport;
 use bulwark_upstream::error::UpstreamError;
 use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
 use bulwark_upstream::spec::UpstreamSpec;
-use bulwark_upstream::tlsconf::test_roots::add_trust_root;
 use bulwark_upstream::transport::Transport;
 use bulwark_wire::consts::TYPE_A;
 use bulwark_wire::query::QueryKey;
@@ -24,11 +23,14 @@ use hickory_proto::rr::{RData, Record, RecordType};
 use http::{Method, Request, Response, StatusCode, Version};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Barrier;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
+
+use common::Cert;
+
+mod common;
 
 const H2: &[u8] = b"h2";
 const H1: &[u8] = b"http/1.1";
@@ -128,31 +130,10 @@ impl Mock {
 	}
 }
 
-/// a certificate that upstream transports trust, for every mock in this process, as trusted roots are
-/// only read once.
-fn trusted_cert() -> &'static (CertificateDer<'static>, PrivateKeyDer<'static>) {
-	static CERT: OnceLock<(CertificateDer<'static>, PrivateKeyDer<'static>)> = OnceLock::new();
-	CERT.get_or_init(|| {
-		let names = vec!["127.0.0.1".into(), "doh.test".into()];
-		let cert = rcgen::generate_simple_self_signed(names).unwrap();
-		let der = cert.cert.der().clone();
-		add_trust_root(der.clone());
-		let key = PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
-		(der, key)
-	})
-}
-
+/// a TLS config with the same trusted certificate for every mock in this process.
 fn server_tls(alpn: &[&[u8]]) -> Arc<rustls::ServerConfig> {
-	let (cert, key) = trusted_cert();
-	let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-	let mut config = rustls::ServerConfig::builder_with_provider(provider)
-		.with_safe_default_protocol_versions()
-		.unwrap()
-		.with_no_client_auth()
-		.with_single_cert(vec![cert.clone()], key.clone_key())
-		.unwrap();
-	config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
-	Arc::new(config)
+	static CERT: LazyLock<Cert> = LazyLock::new(|| Cert::generate().trust());
+	CERT.server_tls(alpn)
 }
 
 /// starts a server speaking the given protocols over TCP.
