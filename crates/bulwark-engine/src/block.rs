@@ -9,6 +9,7 @@ use bulwark_filter::rule::{RewriteData, RewriteRcode};
 use hickory_proto::op::{Message, MessageType, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA, CNAME, MX, PTR, SOA, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
+use hickory_proto::serialize::txt::ParseError;
 
 /// builds a response shell from the query.
 fn base(query: &Message) -> Message {
@@ -108,6 +109,17 @@ pub fn block_response(
 	m
 }
 
+/// builds TXT data, splitting text that exceeds the limit of a single character-string.
+fn txt_from_text(text: &str) -> Result<TXT, ParseError> {
+	const MAX_CHARACTER_STRING: usize = 255;
+	let strings: Vec<&[u8]> = match text.as_bytes() {
+		// a TXT record needs at least one string, even if empty.
+		[] => vec![&[]],
+		bytes => bytes.chunks(MAX_CHARACTER_STRING).collect(),
+	};
+	TXT::try_new(strings.into_iter())
+}
+
 /// result of rewrite synthesis.
 pub enum Rewritten {
 	/// the response is complete.
@@ -143,11 +155,11 @@ pub fn rewrite_response(query: &Message, data: &RewriteData, ttl: u32) -> Rewrit
 		}
 		RewriteData::Txt(text) => {
 			if qt == RecordType::TXT {
-				m.answers.push(Record::from_rdata(
-					name,
-					ttl,
-					RData::TXT(TXT::new(vec![text.clone()])),
-				));
+				// text too long for any DNS message is answered with no data.
+				if let Ok(txt) = txt_from_text(text) {
+					m.answers
+						.push(Record::from_rdata(name, ttl, RData::TXT(txt)));
+				}
 			}
 			Rewritten::Done(m)
 		}
@@ -288,6 +300,24 @@ mod tests {
 		match rewrite_response(&query("a.com.", RecordType::A), &data, 30) {
 			Rewritten::Done(m) => assert_eq!(m.answers.len(), 1),
 			_ => panic!("expected done"),
+		}
+	}
+
+	#[test]
+	fn rewrite_txt_splits_long_text() {
+		for (len, strings) in [(0, 1), (255, 1), (256, 2), (600, 3)] {
+			let text = "x".repeat(len);
+			let data = RewriteData::Txt(text.clone());
+			let Rewritten::Done(m) = rewrite_response(&query("a.com.", RecordType::TXT), &data, 30)
+			else {
+				panic!("expected done");
+			};
+			let decoded = Message::from_vec(&m.to_vec().unwrap()).unwrap();
+			let RData::TXT(txt) = &decoded.answers[0].data else {
+				panic!("expected TXT");
+			};
+			assert_eq!(txt.txt_data.len(), strings, "{len} bytes");
+			assert_eq!(txt.txt_data.concat(), text.as_bytes());
 		}
 	}
 
