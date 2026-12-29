@@ -23,24 +23,10 @@ fn fast_hash(s: &[u8]) -> u32 {
 /// streams query-name token hashes without allocating or deduplicating.
 #[inline]
 pub fn for_each_query_token(name: &str, mut f: impl FnMut(u32)) {
-	let bytes = name.as_bytes();
-	let mut start = None;
-	for (i, &b) in bytes.iter().enumerate() {
-		if is_token_char(b) {
-			if start.is_none() {
-				start = Some(i);
-			}
-		} else if let Some(s) = start.take() {
-			if i - s >= MIN_TOKEN_LEN {
-				f(fast_hash(&bytes[s..i]));
-			}
-		}
-	}
-	if let Some(s) = start {
-		if bytes.len() - s >= MIN_TOKEN_LEN {
-			f(fast_hash(&bytes[s..]));
-		}
-	}
+	name.as_bytes()
+		.split(|b| !is_token_char(*b))
+		.filter(|token| token.len() >= MIN_TOKEN_LEN)
+		.for_each(|token| f(fast_hash(token)));
 }
 
 /// returns hashes of the tokens that every name matching a pattern contains: those that neither a `*`

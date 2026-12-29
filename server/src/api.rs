@@ -686,14 +686,17 @@ pub struct AddListResponse {
 	pub id: u32,
 }
 
+/// largest filter list accepted, which keeps a wrong URL from filling the memory.
+const MAX_LIST_BYTES: usize = 128 * 1024 * 1024;
+
 /// fetch a remote filter list's text.
-async fn fetch_list(url: &str) -> Result<String, ApiError> {
+async fn fetch_list(url: &str) -> Result<Vec<u8>, ApiError> {
 	let client = reqwest::Client::builder()
 		.user_agent("bulwark")
 		.timeout(Duration::from_secs(30))
 		.build()
 		.map_err(internal)?;
-	let resp = client
+	let mut resp = client
 		.get(url)
 		.send()
 		.await
@@ -704,9 +707,18 @@ async fn fetch_list(url: &str) -> Result<String, ApiError> {
 			resp.status()
 		)));
 	}
-	resp.text()
+	let mut text = Vec::new();
+	while let Some(chunk) = resp
+		.chunk()
 		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?
+	{
+		if text.len() + chunk.len() > MAX_LIST_BYTES {
+			return Err(ApiError::BadRequest("list is too large".into()));
+		}
+		text.extend_from_slice(&chunk);
+	}
+	Ok(text)
 }
 
 /// creates a filter list, fetching its text if it has a URL.
@@ -725,13 +737,13 @@ pub async fn add_list(
 	let text = if let Some(url) = &body.url {
 		fetch_list(url).await?
 	} else {
-		body.content.clone().unwrap_or_default()
+		body.content.unwrap_or_default().into_bytes()
 	};
 
 	let (mut cfg, _update) = state.begin_update().await;
 	// allocate IDs under the update lock.
 	let id = cfg.next_list_id();
-	write_list_text(&state.paths, id, &text).map_err(internal)?;
+	write_list_text(&state.paths, id, text).map_err(internal)?;
 	cfg.filtering.lists.push(FilterListConfig {
 		id,
 		name: body.name,
@@ -844,7 +856,7 @@ pub async fn refresh_list(
 		return Err(ApiError::BadRequest("list has no URL to refresh".into()));
 	};
 	let text = fetch_list(&url).await?;
-	write_list_text(&state.paths, id, &text).map_err(internal)?;
+	write_list_text(&state.paths, id, text).map_err(internal)?;
 
 	let (mut cfg, _update) = state.begin_update().await;
 	if let Some(list) = cfg.filtering.lists.iter_mut().find(|l| l.id == id) {

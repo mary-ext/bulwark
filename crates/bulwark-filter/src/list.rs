@@ -2,6 +2,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,16 @@ pub struct ListStats {
 	pub errors: usize,
 }
 
+impl ListStats {
+	fn new(list_id: u32, name: &str) -> Self {
+		Self {
+			list_id,
+			name: name.to_string(),
+			..Default::default()
+		}
+	}
+}
+
 /// accumulates rules from one or more lists, resolves `$badfilter`, and builds a
 /// [`FilterEngine`].
 #[derive(Default)]
@@ -45,48 +56,76 @@ impl Compiler {
 
 	/// parse and add every line of `text` as belonging to list `list_id`.
 	pub fn add_list(&mut self, list_id: u32, name: &str, text: &str) -> ListStats {
-		let mut stats = ListStats {
-			list_id,
-			name: name.to_string(),
-			..Default::default()
-		};
-		// ids too large for compact storage take the slow path.
-		let compact_id = u16::try_from(list_id).ok();
+		let mut stats = ListStats::new(list_id, name);
 		for line in text.lines() {
-			if let (Some(list_id), Some((form, domain))) = (compact_id, parse_plain(line)) {
-				stats.rules += 1;
-				self.plain.insert(PlainRule {
-					list_id,
-					form,
-					domain,
-				});
-				continue;
-			}
-			match parse_line(line) {
-				Ok(Parsed::Rules(rules)) => {
-					for r in rules {
-						if r.badfilter {
-							self.badfilter_sigs.insert(r.signature);
-							continue;
-						}
-						stats.rules += 1;
-						if let Entry::Vacant(slot) = self.signatures.entry(r.signature) {
-							slot.insert(self.special.len());
-							self.special.push(SpecialRule {
-								list_id,
-								rule: r.rule,
-								plain_offset: self.plain.next_offset(),
-							});
-						}
-					}
-				}
-				Ok(Parsed::Ignored) => {}
-				Ok(Parsed::Unsupported(_)) => stats.unsupported += 1,
-				Err(_) => stats.errors += 1,
-			}
+			self.add_line(line, &mut stats);
 		}
 		self.stats.push(stats.clone());
 		stats
+	}
+
+	/// like [`add_list`](Self::add_list), but without holding the whole list in memory.
+	///
+	/// # Errors
+	///
+	/// returns an error if reading fails, having added the lines before the failure.
+	pub fn read_list(
+		&mut self,
+		list_id: u32,
+		name: &str,
+		mut reader: impl BufRead,
+	) -> io::Result<ListStats> {
+		let mut stats = ListStats::new(list_id, name);
+		let mut line = Vec::new();
+		let result = loop {
+			line.clear();
+			match reader.read_until(b'\n', &mut line) {
+				Ok(0) => break Ok(()),
+				Ok(_) => match std::str::from_utf8(&line) {
+					Ok(line) => self.add_line(line, &mut stats),
+					Err(_) => stats.errors += 1,
+				},
+				Err(e) => break Err(e),
+			}
+		};
+		self.stats.push(stats.clone());
+		result.map(|()| stats)
+	}
+
+	fn add_line(&mut self, line: &str, stats: &mut ListStats) {
+		// ids too large for compact storage take the slow path.
+		let compact_id = u16::try_from(stats.list_id).ok();
+		if let (Some(list_id), Some((form, domain))) = (compact_id, parse_plain(line)) {
+			stats.rules += 1;
+			self.plain.insert(PlainRule {
+				list_id,
+				form,
+				domain,
+			});
+			return;
+		}
+		match parse_line(line) {
+			Ok(Parsed::Rules(rules)) => {
+				for r in rules {
+					if r.badfilter {
+						self.badfilter_sigs.insert(r.signature);
+						continue;
+					}
+					stats.rules += 1;
+					if let Entry::Vacant(slot) = self.signatures.entry(r.signature) {
+						slot.insert(self.special.len());
+						self.special.push(SpecialRule {
+							list_id: stats.list_id,
+							rule: r.rule,
+							plain_offset: self.plain.next_offset(),
+						});
+					}
+				}
+			}
+			Ok(Parsed::Ignored) => {}
+			Ok(Parsed::Unsupported) => stats.unsupported += 1,
+			Err(_) => stats.errors += 1,
+		}
 	}
 
 	/// builds an engine after applying `$badfilter` and deduplication.

@@ -28,7 +28,7 @@ pub enum Parsed {
 	Ignored,
 	/// a syntactically valid line we intentionally skip (e.g. it carries only
 	/// HTTP-only modifiers irrelevant to DNS).
-	Unsupported(String),
+	Unsupported,
 }
 
 /// reason a line is not a usable rule.
@@ -160,7 +160,7 @@ pub fn parse_line(line: &str) -> Result<Parsed, ParseError> {
 	}
 
 	if is_cosmetic(line) {
-		return Ok(Parsed::Unsupported(line.to_string()));
+		return Ok(Parsed::Unsupported);
 	}
 
 	parse_adblock(line)
@@ -196,14 +196,10 @@ fn try_parse_hosts(line: &str) -> Option<Vec<BuildRule>> {
 		let (action, mods) = if block {
 			(Action::Block, None)
 		} else {
-			let rw = match ip {
-				IpAddr::V4(v4) => RewriteData::A(v4),
-				IpAddr::V6(v6) => RewriteData::Aaaa(v6),
-			};
 			(
 				Action::Rewrite,
 				Some(Box::new(RuleMods {
-					rewrite: Some(rw),
+					rewrite: Some(ip_rewrite(ip)),
 					..Default::default()
 				})),
 			)
@@ -297,7 +293,7 @@ fn parse_adblock(line: &str) -> Result<Parsed, ParseError> {
 						action = Action::Rewrite;
 					}
 				}
-				_ => return Ok(Parsed::Unsupported(line.to_string())),
+				_ => return Ok(Parsed::Unsupported),
 			}
 		}
 	}

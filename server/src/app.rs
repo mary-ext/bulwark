@@ -1,5 +1,7 @@
 //! application state and configuration application.
 
+use std::fs::File;
+use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -87,11 +89,6 @@ impl AppState {
 	}
 }
 
-/// read a filter list's stored text (empty if it doesn't exist yet).
-fn read_list_text(paths: &Paths, id: u32) -> String {
-	std::fs::read_to_string(paths.list_file(id)).unwrap_or_default()
-}
-
 /// compile the filter engine from custom rules + enabled lists on disk.
 /// returns the engine plus per-list rule counts (list_id → rule count).
 fn compile_filters(
@@ -102,8 +99,13 @@ fn compile_filters(
 	c.add_list(0, "Custom rules", &filtering.custom_rules);
 	for l in &filtering.lists {
 		if l.enabled {
-			let text = read_list_text(paths, l.id);
-			c.add_list(l.id, &l.name, &text);
+			let added = File::open(paths.list_file(l.id))
+				.and_then(|file| c.read_list(l.id, &l.name, BufReader::new(file)));
+			match added {
+				Ok(_) => {}
+				Err(e) if e.kind() == io::ErrorKind::NotFound => {} // not downloaded yet.
+				Err(e) => tracing::warn!(list = l.id, error = %e, "failed to read filter list"),
+			}
 		}
 	}
 	let (engine, stats) = c.build();

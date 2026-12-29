@@ -17,7 +17,6 @@ idna.workspace = true
 ipnet.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 # match the production allocator in memory probes.
 tikv-jemallocator = "0.8"
 # allocator telemetry.

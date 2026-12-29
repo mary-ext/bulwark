@@ -548,6 +548,17 @@ fn hosts_lines_are_plain_however_they_are_spaced() {
 }
 
 #[test]
+fn read_list_skips_only_undecodable_lines() {
+	let mut c = Compiler::new();
+	let text = b"||a.test^\r\n||b\xFF.test^\n||c.test^";
+	let stats = c.read_list(1, "l", text.as_slice()).unwrap();
+	assert_eq!((stats.rules, stats.errors), (2, 1));
+	let e = c.build().0;
+	assert!(e.check("a.test", "A", &ci()).is_blocked());
+	assert!(e.check("c.test", "A", &ci()).is_blocked());
+}
+
+#[test]
 fn list_ids_beyond_compact_storage_work() {
 	let mut c = Compiler::new();
 	c.add_list(70_000, "big id", "||a.test^\n0.0.0.0 b.test");
