@@ -5,6 +5,10 @@ use std::sync::{Arc, OnceLock};
 use rustls::client::WantsClientCert;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, ConfigBuilder, RootCertStore};
+use rustls_pki_types::CertificateDer;
+use rustls_platform_verifier::Verifier;
+
+use crate::error::{Result, UpstreamError};
 
 /// starts a client config that trusts [`root_store`].
 fn config_builder() -> ConfigBuilder<ClientConfig, WantsClientCert> {
@@ -17,11 +21,15 @@ fn config_builder() -> ConfigBuilder<ClientConfig, WantsClientCert> {
 fn root_store() -> RootCertStore {
 	let mut roots = RootCertStore::empty();
 	roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-	#[cfg(feature = "test-trust-roots")]
-	for cert in test_roots::extra_roots() {
-		let _ = roots.add(cert);
-	}
+	roots.add_parsable_certificates(extra_roots());
 	roots
+}
+
+fn extra_roots() -> Vec<CertificateDer<'static>> {
+	#[cfg(feature = "test-trust-roots")]
+	return test_roots::extra_roots();
+	#[cfg(not(feature = "test-trust-roots"))]
+	Vec::new()
 }
 
 /// extra trust anchors for tests and benchmarks.
@@ -71,4 +79,28 @@ pub fn doq_config() -> Arc<ClientConfig> {
 		Arc::new(cfg)
 	})
 	.clone()
+}
+
+/// a rustls client config for DoH over TCP, trusting the system's certificates. loading those is slow, so
+/// it happens only once.
+///
+/// # Errors
+///
+/// returns [`UpstreamError::Tls`] if there are no usable certificates.
+pub fn doh_config() -> Result<ClientConfig> {
+	static CFG: OnceLock<ClientConfig> = OnceLock::new();
+	if let Some(cfg) = CFG.get() {
+		return Ok(cfg.clone());
+	}
+	let tls = |e: rustls::Error| UpstreamError::Tls(e.to_string());
+	let provider = Arc::new(aws_lc_rs::default_provider());
+	let verifier = Verifier::new_with_extra_roots(extra_roots(), provider.clone()).map_err(tls)?;
+	let mut cfg = ClientConfig::builder_with_provider(provider)
+		.with_safe_default_protocol_versions()
+		.map_err(tls)?
+		.dangerous()
+		.with_custom_certificate_verifier(Arc::new(verifier))
+		.with_no_client_auth();
+	cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+	Ok(CFG.get_or_init(|| cfg).clone())
 }

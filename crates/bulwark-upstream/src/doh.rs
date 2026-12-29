@@ -15,6 +15,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use crate::bootstrap::SharedBootstrap;
 use crate::error::{Result, UpstreamError};
 use crate::spec::UpstreamSpec;
+use crate::tlsconf::doh_config;
 use crate::transport::{Transport, IDLE_TIMEOUT};
 
 const DNS_MESSAGE: &str = "application/dns-message";
@@ -87,13 +88,13 @@ pub struct DohTransport {
 /// returns the client in `slot`, building it if there is none.
 fn get_or_build(
 	slot: &Mutex<Option<reqwest::Client>>,
-	builder: impl FnOnce() -> reqwest::ClientBuilder,
+	builder: impl FnOnce() -> Result<reqwest::ClientBuilder>,
 ) -> Result<reqwest::Client> {
 	let mut slot = slot.lock();
 	if let Some(client) = slot.as_ref() {
 		return Ok(client.clone());
 	}
-	let client = builder().build().map_err(http)?;
+	let client = builder()?.build().map_err(http)?;
 	*slot = Some(client.clone());
 	Ok(client)
 }
@@ -119,37 +120,25 @@ impl DohTransport {
 	}
 
 	/// client settings shared by every HTTP version.
-	fn client_builder(&self) -> reqwest::ClientBuilder {
-		let builder = reqwest::Client::builder()
+	fn client_builder(&self) -> Result<reqwest::ClientBuilder> {
+		Ok(reqwest::Client::builder()
 			.https_only(true)
+			.tls_backend_preconfigured(doh_config()?)
 			.pool_idle_timeout(IDLE_TIMEOUT)
 			.user_agent("bulwark")
-			.dns_resolver(self.resolver.clone());
-		#[cfg(feature = "test-trust-roots")]
-		let mut builder = builder;
-		#[cfg(feature = "test-trust-roots")]
-		for der in crate::tlsconf::test_roots::extra_roots() {
-			if let Ok(cert) = reqwest::Certificate::from_der(&der) {
-				builder = builder.add_root_certificate(cert);
-			}
-		}
-		builder
+			.dns_resolver(self.resolver.clone()))
 	}
 
 	fn h12(&self) -> Result<reqwest::Client> {
-		get_or_build(&self.client_h12, || {
-			self.client_builder()
-				.http2_keep_alive_interval(Duration::from_secs(30))
-		})
+		get_or_build(&self.client_h12, || self.client_builder())
 	}
 
 	fn h3(&self) -> Result<reqwest::Client> {
 		get_or_build(&self.client_h3, || {
-			self.client_builder()
-				.http3_prior_knowledge()
-				// a grease frame can trail the request, and servers that have already answered by
-				// then abort the stream, which reqwest reports as a failed request.
-				.http3_send_grease(false)
+			let builder = self.client_builder()?.http3_prior_knowledge();
+			// a grease frame can trail the request, and servers that have already answered by then
+			// abort the stream, which reqwest reports as a failed request.
+			Ok(builder.http3_send_grease(false))
 		})
 	}
 

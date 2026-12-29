@@ -16,6 +16,7 @@ tokio.workspace = true
 futures.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
+rustls-platform-verifier.workspace = true
 tokio-rustls.workspace = true
 webpki-roots.workspace = true
 quinn.workspace = true
