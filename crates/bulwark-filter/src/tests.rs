@@ -619,3 +619,65 @@ fn internationalized_rewrite_target() {
 		Verdict::Rewrite { data: RewriteData::Cname(t), .. } if t == "xn--bcher-kva.example"
 	));
 }
+
+#[test]
+fn never_panics_on_strange_lists() {
+	let parts = [
+		"||",
+		"|",
+		"@@",
+		"^",
+		"*",
+		"$",
+		",",
+		"/",
+		"=",
+		"~",
+		";",
+		"#",
+		"$$",
+		"$@$",
+		" ",
+		"\t",
+		".",
+		"a",
+		"é",
+		"a.test",
+		"0.0.0.0",
+		"::1",
+		"[",
+		"]",
+		"!",
+		"(",
+		"\\",
+		"{9}",
+		"important",
+		"badfilter",
+		"dnstype=",
+		"client=",
+		"ctag=",
+		"denyallow=",
+		"dnsrewrite=",
+		"NOERROR;",
+		"MX;",
+		"TXT;",
+		"1.2.3.0/33",
+		"\"",
+		"\0",
+	];
+	let mut seed = 1_u32;
+	let mut next = |limit: usize| {
+		seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+		usize::try_from(seed >> 8).unwrap() % limit
+	};
+	for _ in 0..200 {
+		let lines: Vec<String> = (0..50)
+			.map(|_| (0..=next(8)).map(|_| parts[next(parts.len())]).collect())
+			.collect();
+		let engine = compile_one(&lines.join("\n"));
+		for line in &lines {
+			let _ = engine.check(line, TYPE_A, &ci());
+			let _ = engine.check("a.a.test", TYPE_A, &ci());
+		}
+	}
+}

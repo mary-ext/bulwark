@@ -12,6 +12,7 @@ use crate::consts::{
 use crate::message::Message;
 use crate::query::{KeyFlags, Query, QueryKey, Rejection, ReplyTransport};
 use crate::response::{answers, cache_ttl, normalize, Response, Synthesized};
+use crate::text::describe_answers;
 
 fn name(text: &str) -> Name {
 	Name::from_ascii(text).unwrap()
@@ -314,17 +315,42 @@ fn never_panics_on_corrupt_input() {
 		.to_vec()
 		.unwrap();
 	let k = key("www.example.com");
+	// a record of each type that has a text form, all with a compressed name where they allow one.
+	let texts: [(u16, &[u8]); 9] = [
+		(5, &[0xC0, 12]),
+		(
+			6,
+			&[
+				0xC0, 12, 0xC0, 16, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5,
+			],
+		),
+		(15, &[0, 1, 0xC0, 12]),
+		(16, b"\x03abc\x02de"),
+		(28, &[1; 16]),
+		(33, &[0, 1, 0, 2, 0, 3, 0xC0, 12]),
+		(
+			65,
+			b"\0\x01\0\0\x01\0\x06\x02h3\x02h2\0\x04\0\x04\x01\x02\x03\x04",
+		),
+		(257, b"\0\x05issueca"),
+		(65400, &[1, 2, 3]),
+	];
+	let start = Synthesized::new(&k, RCODE_NOERROR);
+	let varied = texts
+		.iter()
+		.fold(start, |response, (rtype, data)| {
+			response.answer(*rtype, 60, data)
+		})
+		.finish()
+		.bytes()
+		.to_vec();
 	let mut seed = 1_u32;
 	for _ in 0..200_000 {
 		let mut next = || {
 			seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
 			usize::try_from(seed >> 8).unwrap()
 		};
-		let mut corrupt = if next() % 2 == 0 {
-			wire.clone()
-		} else {
-			valid.clone()
-		};
+		let mut corrupt = [&wire, &valid, &varied][next() % 3].clone();
 		for _ in 0..=next() % 3 {
 			let at = next() % corrupt.len();
 			corrupt[at] = next().to_le_bytes()[0];
@@ -333,6 +359,9 @@ fn never_panics_on_corrupt_input() {
 		if let Some(stored) = normalize(&corrupt, &k) {
 			let restored = Response::from_bytes(stored.bytes());
 			assert_eq!(restored.as_ref(), Some(&stored), "is well-formed");
+			let (header, sections) = stored.answers_only(next() % 300);
+			let answers = Response::from_bytes(&[&header, sections].concat());
+			assert!(describe_answers(&answers.unwrap().message()).len() <= 65535);
 			let q = Query::parse(&valid).unwrap();
 			let reply = q.reply(&stored, Some(1), ReplyTransport::Udp).unwrap();
 			let reply = Message::parse(&reply).unwrap();

@@ -303,4 +303,28 @@ mod tests {
 		let (_, contents) = split_last(&[0; 64]).unwrap();
 		assert!(RecordView::parse(contents).is_none());
 	}
+
+	#[test]
+	fn never_panics_on_corrupt_input() {
+		let action = QueryAction::Forwarded {
+			upstream: "1.1.1.1".into(),
+		};
+		let valid = encode(&entry(action, Some("10.0.0.1")));
+		let mut seed = 1_u32;
+		for _ in 0..100_000 {
+			let mut next = || {
+				seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+				usize::try_from(seed >> 8).unwrap()
+			};
+			let mut corrupt = valid.clone();
+			for _ in 0..=next() % 3 {
+				let at = next() % corrupt.len();
+				corrupt[at] = next().to_le_bytes()[0];
+			}
+			let split = split_last(&corrupt).or(split_first(&corrupt));
+			// also looks at contents whose frame is damaged.
+			let contents = split.map_or(&corrupt[2..valid.len() - 2], |(_, contents)| contents);
+			let _ = RecordView::parse(contents).and_then(RecordView::to_entry);
+		}
+	}
 }

@@ -3,6 +3,10 @@
 /// longest encoded name.
 const MAX_NAME_LEN: usize = 255;
 
+/// most compression pointers followed for a name, which is one for each label it may have. longer chains
+/// only serve to waste time.
+const MAX_POINTERS: usize = 127;
+
 /// returns the offset after a name without following compression pointers.
 pub(crate) fn skip(buf: &[u8], mut pos: usize) -> Option<usize> {
 	loop {
@@ -33,6 +37,7 @@ pub(crate) fn skip_uncompressed(buf: &[u8], start: usize) -> Option<usize> {
 fn labels(buf: &[u8], start: usize) -> impl Iterator<Item = Option<&[u8]>> {
 	let mut next = Some(start);
 	let mut encoded_len = 1;
+	let mut pointers = 0;
 	std::iter::from_fn(move || {
 		let mut pos = next.take()?;
 		loop {
@@ -55,7 +60,8 @@ fn labels(buf: &[u8], start: usize) -> impl Iterator<Item = Option<&[u8]>> {
 					let low = buf.get(pos + 1).copied().unwrap_or_default();
 					let target = usize::from(u16::from_be_bytes([b & 0x3F, low]));
 					// pointers may only lead backwards, which also rules out loops.
-					if target >= pos {
+					pointers += 1;
+					if target >= pos || pointers > MAX_POINTERS {
 						return Some(None);
 					}
 					pos = target;
@@ -151,6 +157,18 @@ mod tests {
 		assert!(to_text(&[0xC0, 0], 0).is_none(), "points at itself");
 		assert!(to_text(&[0xC0, 2, 0], 0).is_none(), "points forwards");
 		assert!(to_text(&[1, b'a', 0xC0, 0], 2).is_none(), "loops");
+	}
+
+	#[test]
+	fn long_pointer_chains_are_rejected() {
+		let chain = |len: u8| {
+			// the first pointer leads to the root, and each other one to the one before it.
+			let pointers = (0..len).flat_map(|i| [0xC0, (2 * i).saturating_sub(1)]);
+			let buf: Vec<u8> = std::iter::once(0).chain(pointers).collect();
+			to_text(&buf, buf.len() - 2)
+		};
+		assert_eq!(chain(127).as_deref(), Some(""));
+		assert_eq!(chain(128), None);
 	}
 
 	#[test]
