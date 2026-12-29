@@ -20,7 +20,15 @@ bulwark-engine.workspace = true
 tokio.workspace = true
 axum.workspace = true
 utoipa.workspace = true
-reqwest.workspace = true
+# filter list downloads.
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+http.workspace = true
+bytes.workspace = true
+rustls-pki-types.workspace = true
+tokio-rustls.workspace = true
+url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
@@ -43,17 +51,12 @@ bulwark-upstream = { workspace = true, features = ["test-trust-roots"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # mock TLS and QUIC servers.
 rustls.workspace = true
-rustls-pki-types.workspace = true
-tokio-rustls.workspace = true
 quinn.workspace = true
 # mock DoH servers.
 hyper = { workspace = true, features = ["server"] }
 hyper-util = { workspace = true, features = ["server-auto"] }
-http-body-util.workspace = true
-http.workspace = true
 h3.workspace = true
 h3-quinn.workspace = true
-bytes.workspace = true
 futures.workspace = true
 # idle timeouts in tests.
 tokio = { workspace = true, features = ["test-util"] }

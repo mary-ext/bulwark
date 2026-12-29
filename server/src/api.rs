@@ -32,6 +32,7 @@ use crate::auth::{
 	hash_password, verify_password, SessionVerdict, SESSION_COOKIE, SESSION_TTL_SECS,
 };
 use crate::dto::{LogEntryView, QueryLogResponse, StatsResponse, UpstreamStatDto};
+use crate::fetch::fetch_list;
 use crate::persist::with_query_log;
 
 // #region responses
@@ -691,39 +692,10 @@ pub struct AddListResponse {
 	pub id: u32,
 }
 
-/// largest filter list accepted, which keeps a wrong URL from filling the memory.
-const MAX_LIST_BYTES: usize = 128 * 1024 * 1024;
-
-/// fetch a remote filter list's text.
-async fn fetch_list(url: &str) -> Result<Vec<u8>, ApiError> {
-	let client = reqwest::Client::builder()
-		.user_agent("bulwark")
-		.timeout(Duration::from_secs(30))
-		.build()
-		.map_err(internal)?;
-	let mut resp = client
-		.get(url)
-		.send()
+async fn fetch(url: &str) -> ApiResult<Vec<u8>> {
+	fetch_list(url)
 		.await
-		.map_err(|e| ApiError::BadRequest(format!("fetch failed: {e}")))?;
-	if !resp.status().is_success() {
-		return Err(ApiError::BadRequest(format!(
-			"fetch status {}",
-			resp.status()
-		)));
-	}
-	let mut text = Vec::new();
-	while let Some(chunk) = resp
-		.chunk()
-		.await
-		.map_err(|e| ApiError::BadRequest(e.to_string()))?
-	{
-		if text.len() + chunk.len() > MAX_LIST_BYTES {
-			return Err(ApiError::BadRequest("list is too large".into()));
-		}
-		text.extend_from_slice(&chunk);
-	}
-	Ok(text)
+		.map_err(|e| ApiError::BadRequest(format!("{e:#}")))
 }
 
 /// creates a filter list, fetching its text if it has a URL.
@@ -740,7 +712,7 @@ pub async fn add_list(
 ) -> ApiResult<Json<AddListResponse>> {
 	// do not hold the update lock during network I/O.
 	let text = if let Some(url) = &body.url {
-		fetch_list(url).await?
+		fetch(url).await?
 	} else {
 		body.content.unwrap_or_default().into_bytes()
 	};
@@ -860,7 +832,7 @@ pub async fn refresh_list(
 	let Some(url) = url else {
 		return Err(ApiError::BadRequest("list has no URL to refresh".into()));
 	};
-	let text = fetch_list(&url).await?;
+	let text = fetch(&url).await?;
 	write_list_text(&state.paths, id, text).map_err(internal)?;
 
 	let (mut cfg, _update) = state.begin_update().await;

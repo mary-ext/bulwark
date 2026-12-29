@@ -30,7 +30,6 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 
 # build the server with Cargo caches.
 COPY Cargo.toml Cargo.lock ./
-COPY .cargo/ .cargo/
 COPY crates/ crates/
 COPY server/ server/
 RUN --mount=type=cache,target=/cargo/registry \

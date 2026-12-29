@@ -50,15 +50,8 @@ async fn fetch_list(url: &str, name: &str) -> Option<String> {
 		}
 	}
 	eprintln!("  downloading {name} from {url} ...");
-	let resp = reqwest::Client::builder()
-		.timeout(Duration::from_secs(60))
-		.build()
-		.ok()?
-		.get(url)
-		.send()
-		.await
-		.ok()?;
-	let text = resp.text().await.ok()?;
+	let text = bulwark::fetch::fetch_list(url).await.ok()?;
+	let text = String::from_utf8(text).ok()?;
 	let _ = std::fs::write(&path, &text);
 	Some(text)
 }
