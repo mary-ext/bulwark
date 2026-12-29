@@ -67,7 +67,7 @@ async fn main() -> anyhow::Result<()> {
 	);
 	let (tx, rx) = tokio::sync::mpsc::channel(persist::QUERYLOG_CHANNEL_CAP);
 	engine.log().set_sink(tx);
-	persist::spawn_querylog_writer(store.clone(), rx);
+	let log_writer = persist::QueryLogWriter::spawn(store.clone(), rx);
 
 	let config = Arc::new(tokio::sync::RwLock::new(config));
 	let state = AppState {
@@ -76,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
 		paths: paths.clone(),
 		sessions,
 		store: store.clone(),
+		log_writer: log_writer.clone(),
 		filter_sources: Arc::new(tokio::sync::Mutex::new(filter_sources)),
 		update_lock: Arc::new(tokio::sync::Mutex::new(())),
 	};
@@ -109,11 +110,12 @@ async fn main() -> anyhow::Result<()> {
 	axum::serve(listener, appy.into_make_service())
 		.with_graceful_shutdown(async move {
 			shutdown_signal().await;
-			tracing::info!("shutting down; persisting stats + cache");
+			tracing::info!("shutting down; persisting query log, stats + cache");
+			log_writer.flush().await;
 			if shutdown_cfg.read().await.stats.persist {
-				persist::snapshot_stats_now(&shutdown_engine, &shutdown_paths.stats);
+				persist::save_stats(&shutdown_paths.stats, &shutdown_engine);
 			}
-			persist::snapshot_cache_now(&shutdown_engine, &shutdown_paths.cache_snapshot);
+			persist::save_cache(&shutdown_paths.cache_snapshot, &shutdown_engine);
 		})
 		.await
 		.context("http server error")?;

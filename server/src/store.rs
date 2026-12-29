@@ -1,7 +1,10 @@
 //! SQLite-backed query-log storage.
 
+use std::future::Future;
+
 use bulwark_engine::clients::ClientMatcher;
 use bulwark_engine::querylog::{LogFilter, LogPage, QueryAction, QueryLogEntry};
+use tokio::runtime::Handle;
 use turso::{params::Params, Builder, Connection, Value};
 
 // #region schema
@@ -53,6 +56,17 @@ pub struct PageRange {
 	pub limit: usize,
 }
 
+/// runs database work on a blocking thread, since the database does its I/O while it is polled.
+pub async fn run_blocking<F>(work: F) -> F::Output
+where
+	F: Future<Output: Send> + Send + 'static,
+{
+	let runtime = Handle::current();
+	tokio::task::spawn_blocking(move || runtime.block_on(work))
+		.await
+		.unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+}
+
 /// disk-backed or in-memory query log.
 pub struct QueryStore {
 	/// serialized write connection.
@@ -83,6 +97,8 @@ impl QueryStore {
 	async fn try_open(path: &str) -> turso::Result<Self> {
 		let db = Builder::new_local(path).build().await?;
 		let write = db.connect()?;
+		// a power cut may lose the latest entries, but does not wait for the disk on every write.
+		write.execute("PRAGMA synchronous = NORMAL", ()).await?;
 		write.execute_batch(SCHEMA).await?;
 		write.query(SCHEMA_PROBE, ()).await?;
 		let read = db.connect()?;

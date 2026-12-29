@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use bulwark::app::{apply_config, build_engine, ensure_dirs, write_list_text, AppState, Paths};
 use bulwark::auth::{generate_secret, SessionSigner};
+use bulwark::persist::QueryLogWriter;
 use bulwark::store::QueryStore;
 use bulwark_config::{Config, FilterListConfig};
 use bulwark_filter::rule::ClientInfo;
@@ -23,6 +24,8 @@ async fn state_in(dir: &std::path::Path) -> AppState {
 		last_updated: None,
 	});
 	let (engine, sources, config) = build_engine(config, &paths).unwrap();
+	let store = Arc::new(QueryStore::open(":memory:").await.unwrap());
+	let (_, entries) = tokio::sync::mpsc::channel(1);
 	AppState {
 		engine,
 		paths: Arc::new(paths),
@@ -30,7 +33,8 @@ async fn state_in(dir: &std::path::Path) -> AppState {
 			&generate_secret(),
 			Duration::from_secs(1),
 		)),
-		store: Arc::new(QueryStore::open(":memory:").await.unwrap()),
+		log_writer: QueryLogWriter::spawn(store.clone(), entries),
+		store,
 		filter_sources: Arc::new(tokio::sync::Mutex::new(sources)),
 		update_lock: Arc::default(),
 		config: Arc::new(tokio::sync::RwLock::new(config)),

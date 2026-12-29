@@ -29,7 +29,7 @@ use crate::auth::{
 	hash_password, verify_password, SessionVerdict, SESSION_COOKIE, SESSION_TTL_SECS,
 };
 use crate::dto::{LogEntryNames, LogEntryView, QueryLogResponse, StatsResponse, UpstreamStatDto};
-use crate::store::PageRange;
+use crate::store::{run_blocking, PageRange};
 
 // #region responses
 
@@ -1167,11 +1167,13 @@ pub async fn get_querylog(
 		limit: q.limit.min(1000),
 	};
 	let clients = state.engine.clients();
-	let page = state
-		.store
-		.query(&filter, range, &clients)
-		.await
-		.map_err(internal)?;
+	state.log_writer.flush().await;
+	let page = {
+		let (store, clients) = (state.store.clone(), clients.clone());
+		run_blocking(async move { store.query(&filter, range, &clients).await })
+			.await
+			.map_err(internal)?
+	};
 
 	let names = list_names(&*state.config.read().await);
 	let entries: Vec<LogEntryView> = page
@@ -1199,7 +1201,11 @@ pub async fn get_querylog(
     responses((status = 200, body = OkResponse), (status = 401, body = ErrorResponse))
 )]
 pub async fn clear_querylog(State(state): State<AppState>) -> ApiResult<Json<OkResponse>> {
-	state.store.clear().await.map_err(internal)?;
+	state.log_writer.flush().await;
+	let store = state.store.clone();
+	run_blocking(async move { store.clear().await })
+		.await
+		.map_err(internal)?;
 	Ok(OkResponse::ok())
 }
 

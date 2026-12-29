@@ -18,6 +18,7 @@ use bulwark_upstream::pool::{PoolEntry, PoolSettings, UpstreamPool};
 use tokio::sync::RwLock;
 
 use crate::auth::SessionSigner;
+use crate::persist::{write_atomic, QueryLogWriter};
 
 /// filesystem layout under the data directory.
 #[derive(Debug, Clone)]
@@ -69,6 +70,8 @@ pub struct AppState {
 	pub sessions: Arc<SessionSigner>,
 	/// disk-backed query log.
 	pub store: Arc<crate::store::QueryStore>,
+	/// writes new entries to the query log.
+	pub log_writer: QueryLogWriter,
 	/// what the live filter was compiled from.
 	pub filter_sources: Arc<tokio::sync::Mutex<FilterSources>>,
 	/// serializes configuration read-modify-write operations.
@@ -318,10 +321,7 @@ pub fn apply_env_overrides(cfg: &mut Config) {
 /// # Errors
 ///
 /// returns an error if the file cannot be written.
-pub fn write_list_text(paths: &Paths, id: u32, text: &str) -> std::io::Result<()> {
-	let path = paths.list_file(id);
+pub fn write_list_text(paths: &Paths, id: u32, text: impl AsRef<[u8]>) -> std::io::Result<()> {
 	// never expose a partial list to a concurrent compile.
-	let tmp = path.with_extension("txt.tmp");
-	std::fs::write(&tmp, text)?;
-	std::fs::rename(&tmp, path)
+	write_atomic(&paths.list_file(id), text)
 }
