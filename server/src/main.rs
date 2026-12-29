@@ -47,7 +47,7 @@ async fn main() -> anyhow::Result<()> {
 
 	tracing::info!(data_dir = %paths.data_dir.display(), "starting bulwark");
 
-	let engine = app::build_engine(&config, &paths)?;
+	let (engine, filter_sources, config) = app::build_engine(config, &paths)?;
 
 	if config.stats.persist {
 		persist::load_stats(&paths.stats, &engine);
@@ -76,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
 		paths: paths.clone(),
 		sessions,
 		store: store.clone(),
+		filter_sources: Arc::new(tokio::sync::Mutex::new(filter_sources)),
 		update_lock: Arc::new(tokio::sync::Mutex::new(())),
 	};
 

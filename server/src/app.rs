@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use bulwark_config::{Config, FilteringConfig};
@@ -69,6 +69,8 @@ pub struct AppState {
 	pub sessions: Arc<SessionSigner>,
 	/// disk-backed query log.
 	pub store: Arc<crate::store::QueryStore>,
+	/// what the live filter was compiled from.
+	pub filter_sources: Arc<tokio::sync::Mutex<FilterSources>>,
 	/// serializes configuration read-modify-write operations.
 	pub update_lock: Arc<tokio::sync::Mutex<()>>,
 }
@@ -106,14 +108,37 @@ fn compile_filters(
 	(engine, counts)
 }
 
-/// whether both configurations compile to the same rules. a list's text only changes together with
-/// its `last_updated`.
-fn same_rules(a: &FilteringConfig, b: &FilteringConfig) -> bool {
-	let lists = |f: &FilteringConfig| -> Vec<(u32, Option<i64>)> {
-		let enabled = f.lists.iter().filter(|l| l.enabled);
-		enabled.map(|l| (l.id, l.last_updated)).collect()
-	};
-	a.custom_rules == b.custom_rules && lists(a) == lists(b)
+/// updates the rule count of every list that was compiled.
+fn with_rule_counts(mut filtering: FilteringConfig, counts: &[(u32, usize)]) -> FilteringConfig {
+	for list in &mut filtering.lists {
+		if let Some((_, rules)) = counts.iter().find(|(id, _)| *id == list.id) {
+			list.rule_count = *rules;
+		}
+	}
+	filtering
+}
+
+/// identifies everything a filter was compiled from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterSources {
+	custom_rules: String,
+	/// id of each enabled list, with the modification time and size of its text.
+	lists: Vec<(u32, Option<(SystemTime, u64)>)>,
+}
+
+impl FilterSources {
+	/// reads the current state of the sources. a filter compiled afterwards is at least as recent.
+	fn read(filtering: &FilteringConfig, paths: &Paths) -> Self {
+		let version = |id: u32| {
+			let metadata = std::fs::metadata(paths.list_file(id)).ok()?;
+			Some((metadata.modified().ok()?, metadata.len()))
+		};
+		let enabled = filtering.lists.iter().filter(|l| l.enabled);
+		Self {
+			custom_rules: filtering.custom_rules.clone(),
+			lists: enabled.map(|l| (l.id, version(l.id))).collect(),
+		}
+	}
 }
 
 /// builds the enabled upstream pool, preserving compatible prior health.
@@ -181,19 +206,25 @@ fn stats_settings(cfg: &Config) -> StatsSettings {
 	}
 }
 
-/// build the engine + cache/log/stats at startup from config.
+/// build the engine + cache/log/stats at startup from config. also returns what its filter was
+/// compiled from, and the config with up-to-date rule counts.
 ///
 /// # Errors
 ///
 /// returns an error if an upstream spec is invalid.
-pub fn build_engine(cfg: &Config, paths: &Paths) -> anyhow::Result<Arc<Engine>> {
-	let (filter, _counts) = compile_filters(&cfg.filtering, paths);
-	let pool = build_pool(cfg, None)?;
-	let state = engine_state(cfg, Arc::new(filter), Arc::new(pool));
-	let cache = Arc::new(DnsCache::new(cache_settings(cfg)));
-	let log = Arc::new(QueryLog::new(query_log_settings(cfg)));
-	let stats = Arc::new(Stats::new(stats_settings(cfg)));
-	Ok(Engine::new(state, cache, log, stats))
+pub fn build_engine(
+	mut cfg: Config,
+	paths: &Paths,
+) -> anyhow::Result<(Arc<Engine>, FilterSources, Config)> {
+	let sources = FilterSources::read(&cfg.filtering, paths);
+	let (filter, counts) = compile_filters(&cfg.filtering, paths);
+	cfg.filtering = with_rule_counts(cfg.filtering, &counts);
+	let pool = build_pool(&cfg, None)?;
+	let state = engine_state(&cfg, Arc::new(filter), Arc::new(pool));
+	let cache = Arc::new(DnsCache::new(cache_settings(&cfg)));
+	let log = Arc::new(QueryLog::new(query_log_settings(&cfg)));
+	let stats = Arc::new(Stats::new(stats_settings(&cfg)));
+	Ok((Engine::new(state, cache, log, stats), sources, cfg))
 }
 
 /// validate, persist, and hot-apply a new configuration, rebuilding only what it changes.
@@ -206,10 +237,11 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 	new_cfg.upstreams.normalize();
 	new_cfg.validate().context("config validation")?;
 
-	let old_cfg = state.config.read().await.clone();
+	let old_upstreams = state.config.read().await.upstreams.clone();
 
 	// build and persist before changing live state.
-	let filter = if same_rules(&old_cfg.filtering, &new_cfg.filtering) {
+	let sources = FilterSources::read(&new_cfg.filtering, &state.paths);
+	let filter = if *state.filter_sources.lock().await == sources {
 		state.engine.filter_snapshot()
 	} else {
 		let (filtering, paths) = (new_cfg.filtering.clone(), state.paths.clone());
@@ -217,27 +249,27 @@ pub async fn apply_config(state: &AppState, mut new_cfg: Config) -> anyhow::Resu
 			tokio::task::spawn_blocking(move || compile_filters(&filtering, &paths))
 				.await
 				.context("compiling filters")?;
-		for l in new_cfg.filtering.lists.iter_mut() {
-			if let Some((_, n)) = counts.iter().find(|(id, _)| *id == l.id) {
-				l.rule_count = *n;
-			}
-		}
+		new_cfg.filtering = with_rule_counts(new_cfg.filtering, &counts);
 		Arc::new(filter)
 	};
-	let pool = if old_cfg.upstreams == new_cfg.upstreams {
+	let pool = if old_upstreams == new_cfg.upstreams {
 		state.engine.pool()
 	} else {
 		Arc::new(build_pool(&new_cfg, Some(state.engine.pool().as_ref()))?)
 	};
 	let engine_state = engine_state(&new_cfg, filter, pool);
+	// from here on nothing may wait, since a request can be cancelled wherever it does.
+	let mut live_sources = state.filter_sources.lock().await;
+	let mut live_cfg = state.config.write().await;
 	new_cfg.save(&state.paths.config).context("saving config")?;
 	state.engine.swap_state(engine_state);
+	*live_sources = sources;
 
 	state.engine.cache().reconfigure(cache_settings(&new_cfg));
 	state.engine.log().reconfigure(query_log_settings(&new_cfg));
 	state.engine.stats().reconfigure(stats_settings(&new_cfg));
 
-	*state.config.write().await = new_cfg;
+	*live_cfg = new_cfg;
 	Ok(())
 }
 
@@ -287,5 +319,9 @@ pub fn apply_env_overrides(cfg: &mut Config) {
 ///
 /// returns an error if the file cannot be written.
 pub fn write_list_text(paths: &Paths, id: u32, text: &str) -> std::io::Result<()> {
-	std::fs::write(paths.list_file(id), text)
+	let path = paths.list_file(id);
+	// never expose a partial list to a concurrent compile.
+	let tmp = path.with_extension("txt.tmp");
+	std::fs::write(&tmp, text)?;
+	std::fs::rename(&tmp, path)
 }

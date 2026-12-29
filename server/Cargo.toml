@@ -43,6 +43,7 @@ tikv-jemallocator = "0.8"
 bulwark-wire.workspace = true
 # reference codec for mock servers.
 hickory-proto.workspace = true
+tempfile = "3"
 # latency collection in benchmarks.
 parking_lot.workspace = true
 # local TLS roots for benchmarks and tests.
