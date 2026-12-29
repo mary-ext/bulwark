@@ -188,9 +188,6 @@ async fn main() {
 	let burst = env_usize("FOOT_BURST", 50);
 	let idle_secs = env_usize("FOOT_IDLE_SECS", 5) as u64;
 	let delay = Duration::from_micros(env_usize("FOOT_DELAY_US", 0) as u64);
-	if let Err(e) = tikv_jemalloc_ctl::background_thread::write(true) {
-		eprintln!("  (could not enable jemalloc background_thread: {e})");
-	}
 
 	println!("== transport footprint probe ==");
 	println!(

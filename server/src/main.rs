@@ -1,6 +1,6 @@
 //! Bulwark DNS and HTTP server.
 
-// the query path is allocation-heavy and frees log entries across threads.
+// the query path is allocation-heavy and frees log entries across threads. tuned in `.cargo/config.toml`.
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
@@ -18,7 +18,6 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
 	init_tracing();
-	enable_jemalloc_background_purge();
 
 	let data_dir = std::env::var("BULWARK_DATA_DIR")
 		.map(PathBuf::from)
@@ -128,13 +127,6 @@ fn init_tracing() {
 		.with(filter)
 		.with(tracing_subscriber::fmt::layer())
 		.init();
-}
-
-/// enables jemalloc's background purge thread when supported.
-fn enable_jemalloc_background_purge() {
-	if let Err(e) = tikv_jemalloc_ctl::background_thread::write(true) {
-		tracing::warn!(error = %e, "could not enable jemalloc background_thread");
-	}
 }
 
 async fn shutdown_signal() {

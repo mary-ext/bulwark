@@ -45,7 +45,6 @@ turso.workspace = true
 mime_guess = "2"
 # server allocator.
 tikv-jemallocator = "0.8"
-tikv-jemalloc-ctl = "0.8"
 
 [dev-dependencies]
 # local TLS roots for benchmarks and tests.

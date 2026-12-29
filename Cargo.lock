@@ -462,7 +462,6 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "thiserror",
- "tikv-jemalloc-ctl",
  "tikv-jemallocator",
  "time",
  "tokio",

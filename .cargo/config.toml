@@ -1,3 +1,8 @@
 # required by reqwest's HTTP/3 feature.
 [build]
 rustflags = ["--cfg", "reqwest_unstable"]
+
+# embeds the server allocator's settings. the default of four arenas per core strands far more memory
+# than a home DNS load ever uses.
+[env]
+JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:2,dirty_decay_ms:1000,background_thread:true"
