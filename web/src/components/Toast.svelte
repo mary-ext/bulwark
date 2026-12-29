@@ -5,7 +5,7 @@
 </script>
 
 {#if toaster.msg}
-	<div class="toast" class:error={toaster.error} role="status" aria-live="polite">
+	<div class={['toast', { error: toaster.error }]} role="status" aria-live="polite">
 		<Icon name={toaster.error ? 'block' : 'check'} size={16} />
 		<span>{toaster.msg}</span>
 	</div>

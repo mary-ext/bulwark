@@ -20,7 +20,7 @@
 	} = $props();
 </script>
 
-<div class="stat card" class:has-spark={spark}>
+<div class={['stat', 'card', { 'has-spark': spark }]}>
 	<div class="stat-label">{label}</div>
 	<div class="stat-value {tone}">{value}</div>
 	{#if sub}<div class="stat-sub">{sub}</div>{/if}

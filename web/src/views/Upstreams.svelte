@@ -104,9 +104,7 @@
 			<tr class="hoverable">
 				<td>
 					<span
-						class="dot"
-						class:up={s.up}
-						class:down={!s.up}
+						class={['dot', { up: s.up, down: !s.up }]}
 						title={s.last_error ? `down — ${s.last_error}` : s.up ? 'up' : 'down'}
 					></span>
 				</td>
@@ -114,7 +112,7 @@
 				<td><span class="tag">{s.kind.toUpperCase()}</span></td>
 				<td class="num">{duration(s.avg_rtt_ms)}</td>
 				<td class="num">{num(s.total_queries)}</td>
-				<td class="num" class:bad={s.total_failures > 0}>{num(s.total_failures)}</td>
+				<td class={['num', { bad: s.total_failures > 0 }]}>{num(s.total_failures)}</td>
 				<td style="text-align:right">
 					<button class="btn btn-sm" onclick={() => testSpec(s.spec)} disabled={testing === s.spec}>
 						{testing === s.spec ? '…' : 'Test'}
@@ -125,7 +123,7 @@
 		{#snippet card(s)}
 			<div class="up-card">
 				<div class="up-head">
-					<span class="dot" class:up={s.up} class:down={!s.up}></span>
+					<span class={['dot', { up: s.up, down: !s.up }]}></span>
 					<span class="mono up-name" title={s.spec}>{s.name}</span>
 					<span class="tag">{s.kind.toUpperCase()}</span>
 					<span class="spacer"></span>
@@ -139,7 +137,7 @@
 						probe {duration(s.avg_rtt_ms)}
 					</span>
 					<span>{num(s.total_queries)} q</span>
-					<span class:bad={s.total_failures > 0}>{num(s.total_failures)} fail</span>
+					<span class={{ bad: s.total_failures > 0 }}>{num(s.total_failures)} fail</span>
 				</div>
 			</div>
 		{/snippet}

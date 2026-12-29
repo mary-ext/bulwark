@@ -170,9 +170,8 @@
 		</svg>
 		{#if hover !== null}
 			<div
-				class="spark-tip"
+				class={['spark-tip', { flip: hoverX > w / 2 }]}
 				style="left:{Math.max(0, Math.min(w - 1, hoverX))}px"
-				class:flip={hoverX > w / 2}
 			>
 				<span class="v">{values[hover].toLocaleString()}</span>
 				{#if labels[hover]}<span class="t">{labels[hover]}</span>{/if}

@@ -31,7 +31,7 @@
 
 	<nav class="nav">
 		{#each NAV as item (item.id)}
-			<button class="nav-item" class:active={router.route === item.id} onclick={() => nav(item.id)}>
+			<button class={['nav-item', { active: router.route === item.id }]} onclick={() => nav(item.id)}>
 				<Icon name={item.icon} size={18} />
 				<span>{item.label}</span>
 			</button>
