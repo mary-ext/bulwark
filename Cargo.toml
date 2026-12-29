@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/bulwark-wire",
     "crates/bulwark-filter",
     "crates/bulwark-upstream",
     "crates/bulwark-config",
@@ -30,6 +31,7 @@ wildcard_imports = "warn"
 
 [workspace.dependencies]
 # internal crates
+bulwark-wire = { path = "crates/bulwark-wire" }
 bulwark-filter = { path = "crates/bulwark-filter" }
 bulwark-upstream = { path = "crates/bulwark-upstream" }
 bulwark-config = { path = "crates/bulwark-config" }

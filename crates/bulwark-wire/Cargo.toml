@@ -1,0 +1,14 @@
+[package]
+name = "bulwark-wire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dev-dependencies]
+# reference codec that the parser is checked against.
+hickory-proto.workspace = true
+
+[lints]
+workspace = true
