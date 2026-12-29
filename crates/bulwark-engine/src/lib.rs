@@ -250,11 +250,8 @@ impl Engine {
 		match rewrite_response(key, data, state.blocking.ttl) {
 			Rewritten::Done(response) => response,
 			Rewritten::ResolveCname { response, target } => {
-				let response = match state.pool.resolve(&target).await {
-					Ok(resolved) => append_addresses(response, &resolved.response),
-					Err(_) => response,
-				};
-				response.finish()
+				let target = self.resolve(state, &target).await;
+				append_addresses(response, &target.response, target.ttl).finish()
 			}
 		}
 	}

@@ -147,8 +147,8 @@ pub fn rewrite_response(key: &QueryKey, data: &RewriteData, ttl: u32) -> Rewritt
 	Rewritten::Done(response.finish())
 }
 
-/// appends the addresses in `resolved`, and the aliases leading to them.
-pub fn append_addresses(response: Synthesized, resolved: &[u8]) -> Synthesized {
+/// appends the addresses in `resolved`, and the aliases leading to them. `ttl` replaces their TTLs.
+pub fn append_addresses(response: Synthesized, resolved: &[u8], ttl: Option<u32>) -> Synthesized {
 	let Some(message) = Message::parse(resolved) else {
 		return response;
 	};
@@ -160,7 +160,7 @@ pub fn append_addresses(response: Synthesized, resolved: &[u8]) -> Synthesized {
 		};
 		match (name::expand(resolved, record.start), data) {
 			(Some(owner), Some(data)) => {
-				response.answer_from(&owner, record.rtype, record.ttl, &data)
+				response.answer_from(&owner, record.rtype, ttl.unwrap_or(record.ttl), &data)
 			}
 			_ => response,
 		}
@@ -267,10 +267,11 @@ mod tests {
 		let resolved = Synthesized::new(&target, RCODE_NOERROR)
 			.answer(TYPE_A, 60, &[1, 2, 3, 4])
 			.finish();
-		let response = append_addresses(response, &resolved).finish();
+		let response = append_addresses(response, &resolved, Some(7)).finish();
 		let r = Reference::from_vec(&response).unwrap();
 		assert_eq!(r.answers.len(), 2);
 		assert_eq!(r.answers[1].name.to_ascii(), "target.example.net.");
+		assert_eq!(r.answers[1].ttl, 7);
 		assert_eq!(rewrite(TYPE_TXT, data).answers.len(), 1);
 	}
 }

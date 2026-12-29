@@ -192,11 +192,14 @@ async fn ignores_responses_and_rejects_other_opcodes() {
 
 #[tokio::test]
 async fn cname_rewrite_resolves_the_target() {
-	let (up, _) = mock_upstream(Ipv4Addr::new(5, 6, 7, 8)).await;
+	let (up, count) = mock_upstream(Ipv4Addr::new(5, 6, 7, 8)).await;
 	let engine = make_engine("||alias.lan^$dnsrewrite=target.example", up).await;
-	let r = ask(&engine, query("alias.lan.", RecordType::A)).await;
-	assert_eq!(r.answers.len(), 2);
-	assert_eq!(r.answers[1].name.to_ascii(), "target.example.");
+	for _ in 0..2 {
+		let r = ask(&engine, query("alias.lan.", RecordType::A)).await;
+		assert_eq!(r.answers.len(), 2);
+		assert_eq!(r.answers[1].name.to_ascii(), "target.example.");
+	}
+	assert_eq!(count.load(Ordering::SeqCst), 1, "the target is cached");
 }
 
 #[tokio::test]
