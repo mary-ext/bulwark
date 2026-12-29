@@ -8,8 +8,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{middleware, Json, Router};
 use bulwark_config::{
-    BlockingMode, CacheConfig, ClientConfig, Config, FilterListConfig, PrivacyConfig,
-    QueryLogConfig, ServerConfig, StatsConfig, UpstreamsConfig,
+	BlockingMode, CacheConfig, ClientConfig, Config, FilterListConfig, PrivacyConfig,
+	QueryLogConfig, ServerConfig, StatsConfig, UpstreamsConfig,
 };
 use bulwark_filter::{ClientInfo, Verdict};
 use bulwark_upstream::{test_spec, UpstreamSpec};
@@ -22,174 +22,174 @@ use crate::dto::{LogEntryView, QueryLogResponse, StatsResponse, UpstreamStatDto}
 
 /// API error type that renders as a JSON `{ "error": ... }` body.
 pub enum ApiError {
-    BadRequest(String),
-    Unauthorized,
-    NotFound(String),
-    Internal(String),
+	BadRequest(String),
+	Unauthorized,
+	NotFound(String),
+	Internal(String),
 }
 
 /// Error body returned for any non-2xx response.
 #[derive(Serialize, ToSchema)]
 pub struct ErrorResponse {
-    pub error: String,
+	pub error: String,
 }
 
 impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, msg) = match self {
-            ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
-            ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".into()),
-            ApiError::NotFound(m) => (StatusCode::NOT_FOUND, m),
-            ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
-        };
-        (status, Json(ErrorResponse { error: msg })).into_response()
-    }
+	fn into_response(self) -> Response {
+		let (status, msg) = match self {
+			ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+			ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".into()),
+			ApiError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+			ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+		};
+		(status, Json(ErrorResponse { error: msg })).into_response()
+	}
 }
 
 type ApiResult<T> = Result<T, ApiError>;
 
 fn internal(e: impl std::fmt::Display) -> ApiError {
-    ApiError::Internal(e.to_string())
+	ApiError::Internal(e.to_string())
 }
 
 /// Generic success acknowledgement: `{ "ok": true }`.
 #[derive(Serialize, ToSchema)]
 pub struct OkResponse {
-    pub ok: bool,
+	pub ok: bool,
 }
 
 impl OkResponse {
-    fn ok() -> Json<Self> {
-        Json(Self { ok: true })
-    }
+	fn ok() -> Json<Self> {
+		Json(Self { ok: true })
+	}
 }
 
 /// Build the full API + middleware router.
 pub fn router(state: AppState) -> Router {
-    let public = Router::new()
-        .route("/api/status", get(status))
-        .route("/api/setup", post(setup))
-        .route("/api/login", post(login))
-        .route("/api/logout", post(logout));
+	let public = Router::new()
+		.route("/api/status", get(status))
+		.route("/api/setup", post(setup))
+		.route("/api/login", post(login))
+		.route("/api/logout", post(logout));
 
-    let protected = Router::new()
-        .route("/api/config", get(get_config))
-        .route("/api/config/upstreams", put(put_upstreams))
-        .route("/api/config/cache", put(put_cache))
-        .route("/api/config/filtering", put(put_filtering))
-        .route("/api/config/server", put(put_server))
-        .route("/api/config/querylog", put(put_querylog))
-        .route("/api/config/stats", put(put_stats_cfg))
-        .route("/api/config/privacy", put(put_privacy))
-        .route("/api/filters", get(get_filters))
-        .route("/api/filters/custom", put(put_custom_rules))
-        .route("/api/filters/rule", post(add_custom_rule))
-        .route("/api/filters/check", post(check_domain))
-        .route("/api/filters/lists", post(add_list))
-        .route(
-            "/api/filters/lists/{id}",
-            put(update_list).delete(delete_list),
-        )
-        .route("/api/filters/lists/{id}/refresh", post(refresh_list))
-        .route("/api/clients", get(get_clients).post(post_client))
-        .route("/api/clients/{id}", put(put_client).delete(delete_client))
-        .route("/api/stats", get(get_stats))
-        .route("/api/stats/reset", post(reset_stats))
-        .route("/api/querylog", get(get_querylog).delete(clear_querylog))
-        .route("/api/upstreams", get(get_upstreams))
-        .route("/api/upstreams/test", post(test_upstream))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+	let protected = Router::new()
+		.route("/api/config", get(get_config))
+		.route("/api/config/upstreams", put(put_upstreams))
+		.route("/api/config/cache", put(put_cache))
+		.route("/api/config/filtering", put(put_filtering))
+		.route("/api/config/server", put(put_server))
+		.route("/api/config/querylog", put(put_querylog))
+		.route("/api/config/stats", put(put_stats_cfg))
+		.route("/api/config/privacy", put(put_privacy))
+		.route("/api/filters", get(get_filters))
+		.route("/api/filters/custom", put(put_custom_rules))
+		.route("/api/filters/rule", post(add_custom_rule))
+		.route("/api/filters/check", post(check_domain))
+		.route("/api/filters/lists", post(add_list))
+		.route(
+			"/api/filters/lists/{id}",
+			put(update_list).delete(delete_list),
+		)
+		.route("/api/filters/lists/{id}/refresh", post(refresh_list))
+		.route("/api/clients", get(get_clients).post(post_client))
+		.route("/api/clients/{id}", put(put_client).delete(delete_client))
+		.route("/api/stats", get(get_stats))
+		.route("/api/stats/reset", post(reset_stats))
+		.route("/api/querylog", get(get_querylog).delete(clear_querylog))
+		.route("/api/upstreams", get(get_upstreams))
+		.route("/api/upstreams/test", post(test_upstream))
+		.route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
-    public
-        .merge(protected)
-        .layer(middleware::from_fn(cross_origin_protection))
-        .with_state(state)
+	public
+		.merge(protected)
+		.layer(middleware::from_fn(cross_origin_protection))
+		.with_state(state)
 }
 
 /// Rejects unsafe cross-origin browser requests.
 ///
 /// `Sec-Fetch-Site` takes precedence; otherwise `Origin` must match `Host`.
 async fn cross_origin_protection(
-    request: axum::extract::Request,
-    next: middleware::Next,
+	request: axum::extract::Request,
+	next: middleware::Next,
 ) -> Response {
-    if matches!(
-        *request.method(),
-        Method::GET | Method::HEAD | Method::OPTIONS
-    ) {
-        return next.run(request).await;
-    }
-    let headers = request.headers();
-    let allowed = match headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
-        Some("same-origin") | Some("none") => true,
-        Some(_) => false,
-        None => origin_matches_host(headers),
-    };
-    if allowed {
-        next.run(request).await
-    } else {
-        (StatusCode::FORBIDDEN, "cross-origin request blocked").into_response()
-    }
+	if matches!(
+		*request.method(),
+		Method::GET | Method::HEAD | Method::OPTIONS
+	) {
+		return next.run(request).await;
+	}
+	let headers = request.headers();
+	let allowed = match headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+		Some("same-origin") | Some("none") => true,
+		Some(_) => false,
+		None => origin_matches_host(headers),
+	};
+	if allowed {
+		next.run(request).await
+	} else {
+		(StatusCode::FORBIDDEN, "cross-origin request blocked").into_response()
+	}
 }
 
 /// Accepts missing origins and origins matching `Host`.
 fn origin_matches_host(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
-        return true;
-    };
-    let origin_host = origin.split_once("://").map(|(_, rest)| rest);
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    matches!((origin_host, host), (Some(o), Some(h)) if o.eq_ignore_ascii_case(h))
+	let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+		return true;
+	};
+	let origin_host = origin.split_once("://").map(|(_, rest)| rest);
+	let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+	matches!((origin_host, host), (Some(o), Some(h)) if o.eq_ignore_ascii_case(h))
 }
 
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
-    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
-    cookie.split(';').find_map(|kv| {
-        let (k, v) = kv.trim().split_once('=')?;
-        (k == SESSION_COOKIE).then(|| v.to_string())
-    })
+	let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
+	cookie.split(';').find_map(|kv| {
+		let (k, v) = kv.trim().split_once('=')?;
+		(k == SESSION_COOKIE).then(|| v.to_string())
+	})
 }
 
 /// Middleware that rejects requests without a valid session.
 async fn require_auth(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    request: axum::extract::Request,
-    next: middleware::Next,
+	State(state): State<AppState>,
+	headers: HeaderMap,
+	request: axum::extract::Request,
+	next: middleware::Next,
 ) -> Response {
-    let verdict = cookie_token(&headers)
-        .map(|t| state.sessions.check(&t))
-        .unwrap_or(SessionVerdict::Invalid);
-    match verdict {
-        SessionVerdict::Invalid => ApiError::Unauthorized.into_response(),
-        SessionVerdict::Valid => next.run(request).await,
-        SessionVerdict::Refresh => {
-            let mut resp = next.run(request).await;
-            let cookie = session_cookie(&state.sessions.issue(), is_https(&headers));
-            resp.headers_mut()
-                .insert(header::SET_COOKIE, cookie.parse().unwrap());
-            resp
-        }
-    }
+	let verdict = cookie_token(&headers)
+		.map(|t| state.sessions.check(&t))
+		.unwrap_or(SessionVerdict::Invalid);
+	match verdict {
+		SessionVerdict::Invalid => ApiError::Unauthorized.into_response(),
+		SessionVerdict::Valid => next.run(request).await,
+		SessionVerdict::Refresh => {
+			let mut resp = next.run(request).await;
+			let cookie = session_cookie(&state.sessions.issue(), is_https(&headers));
+			resp.headers_mut()
+				.insert(header::SET_COOKIE, cookie.parse().unwrap());
+			resp
+		}
+	}
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct Credentials {
-    pub username: String,
-    pub password: String,
+	pub username: String,
+	pub password: String,
 }
 
 /// Setup/auth status and basic server info.
 #[derive(Serialize, ToSchema)]
 pub struct StatusResponse {
-    /// Whether the initial admin account still needs to be created.
-    pub setup_needed: bool,
-    /// Whether the current request carries a valid session.
-    pub authed: bool,
-    pub version: String,
-    /// DNS listen addresses (host:port).
-    #[schema(value_type = Vec<String>)]
-    pub dns_bind: Vec<std::net::SocketAddr>,
+	/// Whether the initial admin account still needs to be created.
+	pub setup_needed: bool,
+	/// Whether the current request carries a valid session.
+	pub authed: bool,
+	pub version: String,
+	/// DNS listen addresses (host:port).
+	#[schema(value_type = Vec<String>)]
+	pub dns_bind: Vec<std::net::SocketAddr>,
 }
 
 #[utoipa::path(
@@ -199,35 +199,35 @@ pub struct StatusResponse {
     responses((status = 200, body = StatusResponse))
 )]
 pub async fn status(State(state): State<AppState>, headers: HeaderMap) -> Json<StatusResponse> {
-    let cfg = state.config.read().await;
-    let authed = cookie_token(&headers)
-        .map(|t| state.sessions.verify(&t))
-        .unwrap_or(false);
-    Json(StatusResponse {
-        setup_needed: cfg.auth.needs_setup(),
-        authed,
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        dns_bind: cfg.server.dns_bind.clone(),
-    })
+	let cfg = state.config.read().await;
+	let authed = cookie_token(&headers)
+		.map(|t| state.sessions.verify(&t))
+		.unwrap_or(false);
+	Json(StatusResponse {
+		setup_needed: cfg.auth.needs_setup(),
+		authed,
+		version: env!("CARGO_PKG_VERSION").to_string(),
+		dns_bind: cfg.server.dns_bind.clone(),
+	})
 }
 
 fn session_cookie(token: &str, secure: bool) -> String {
-    let mut c = format!(
-        "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
-        crate::auth::SESSION_TTL_SECS
-    );
-    if secure {
-        c.push_str("; Secure");
-    }
-    c
+	let mut c = format!(
+		"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
+		crate::auth::SESSION_TTL_SECS
+	);
+	if secure {
+		c.push_str("; Secure");
+	}
+	c
 }
 
 /// Detects HTTPS from `X-Forwarded-Proto` for cookie security flags.
 fn is_https(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|p| p.eq_ignore_ascii_case("https"))
+	headers
+		.get("x-forwarded-proto")
+		.and_then(|v| v.to_str().ok())
+		.is_some_and(|p| p.eq_ignore_ascii_case("https"))
 }
 
 #[utoipa::path(
@@ -241,35 +241,35 @@ fn is_https(headers: &HeaderMap) -> bool {
     )
 )]
 pub async fn setup(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(creds): Json<Credentials>,
+	State(state): State<AppState>,
+	headers: HeaderMap,
+	Json(creds): Json<Credentials>,
 ) -> ApiResult<Response> {
-    {
-        let cfg = state.config.read().await;
-        if !cfg.auth.needs_setup() {
-            return Err(ApiError::BadRequest("already set up".into()));
-        }
-    }
-    if creds.username.trim().is_empty() || creds.password.len() < 6 {
-        return Err(ApiError::BadRequest(
-            "username required and password must be at least 6 characters".into(),
-        ));
-    }
-    let hash = hash_password(&creds.password).map_err(internal)?;
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.auth.username = creds.username;
-    cfg.auth.password_hash = Some(hash);
-    apply_config(&state, cfg).await.map_err(internal)?;
+	{
+		let cfg = state.config.read().await;
+		if !cfg.auth.needs_setup() {
+			return Err(ApiError::BadRequest("already set up".into()));
+		}
+	}
+	if creds.username.trim().is_empty() || creds.password.len() < 6 {
+		return Err(ApiError::BadRequest(
+			"username required and password must be at least 6 characters".into(),
+		));
+	}
+	let hash = hash_password(&creds.password).map_err(internal)?;
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.auth.username = creds.username;
+	cfg.auth.password_hash = Some(hash);
+	apply_config(&state, cfg).await.map_err(internal)?;
 
-    let secure = is_https(&headers);
-    let token = state.sessions.issue();
-    let mut out = HeaderMap::new();
-    out.insert(
-        header::SET_COOKIE,
-        session_cookie(&token, secure).parse().unwrap(),
-    );
-    Ok((out, OkResponse::ok()).into_response())
+	let secure = is_https(&headers);
+	let token = state.sessions.issue();
+	let mut out = HeaderMap::new();
+	out.insert(
+		header::SET_COOKIE,
+		session_cookie(&token, secure).parse().unwrap(),
+	);
+	Ok((out, OkResponse::ok()).into_response())
 }
 
 #[utoipa::path(
@@ -283,29 +283,29 @@ pub async fn setup(
     )
 )]
 pub async fn login(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(creds): Json<Credentials>,
+	State(state): State<AppState>,
+	headers: HeaderMap,
+	Json(creds): Json<Credentials>,
 ) -> ApiResult<Response> {
-    let cfg = state.config.read().await;
-    let ok = cfg.auth.username == creds.username
-        && cfg
-            .auth
-            .password_hash
-            .as_ref()
-            .is_some_and(|h| verify_password(&creds.password, h));
-    drop(cfg);
-    if !ok {
-        return Err(ApiError::Unauthorized);
-    }
-    let secure = is_https(&headers);
-    let token = state.sessions.issue();
-    let mut out = HeaderMap::new();
-    out.insert(
-        header::SET_COOKIE,
-        session_cookie(&token, secure).parse().unwrap(),
-    );
-    Ok((out, OkResponse::ok()).into_response())
+	let cfg = state.config.read().await;
+	let ok = cfg.auth.username == creds.username
+		&& cfg
+			.auth
+			.password_hash
+			.as_ref()
+			.is_some_and(|h| verify_password(&creds.password, h));
+	drop(cfg);
+	if !ok {
+		return Err(ApiError::Unauthorized);
+	}
+	let secure = is_https(&headers);
+	let token = state.sessions.issue();
+	let mut out = HeaderMap::new();
+	out.insert(
+		header::SET_COOKIE,
+		session_cookie(&token, secure).parse().unwrap(),
+	);
+	Ok((out, OkResponse::ok()).into_response())
 }
 
 #[utoipa::path(
@@ -315,14 +315,14 @@ pub async fn login(
     responses((status = 200, body = OkResponse, description = "Session cleared"))
 )]
 pub async fn logout() -> Response {
-    let mut out = HeaderMap::new();
-    out.insert(
-        header::SET_COOKIE,
-        format!("{SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0")
-            .parse()
-            .unwrap(),
-    );
-    (out, OkResponse::ok()).into_response()
+	let mut out = HeaderMap::new();
+	out.insert(
+		header::SET_COOKIE,
+		format!("{SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0")
+			.parse()
+			.unwrap(),
+	);
+	(out, OkResponse::ok()).into_response()
 }
 
 #[utoipa::path(
@@ -335,10 +335,10 @@ pub async fn logout() -> Response {
     )
 )]
 pub async fn get_config(State(state): State<AppState>) -> Json<Config> {
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.auth.password_hash = None;
-    cfg.auth.session_secret = None;
-    Json(cfg)
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.auth.password_hash = None;
+	cfg.auth.session_secret = None;
+	Json(cfg)
 }
 
 #[utoipa::path(
@@ -349,15 +349,15 @@ pub async fn get_config(State(state): State<AppState>) -> Json<Config> {
     responses((status = 200, body = OkResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn put_upstreams(
-    State(state): State<AppState>,
-    Json(body): Json<UpstreamsConfig>,
+	State(state): State<AppState>,
+	Json(body): Json<UpstreamsConfig>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.upstreams = body;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.upstreams = body;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[utoipa::path(
@@ -368,28 +368,28 @@ pub async fn put_upstreams(
     responses((status = 200, body = OkResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn put_cache(
-    State(state): State<AppState>,
-    Json(body): Json<CacheConfig>,
+	State(state): State<AppState>,
+	Json(body): Json<CacheConfig>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.cache = body;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.cache = body;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 /// The subset of filtering settings editable from the Settings page (the lists
 /// and custom rules have their own endpoints).
 #[derive(Deserialize, ToSchema)]
 pub struct FilteringSettings {
-    pub enabled: bool,
-    pub blocking_mode: BlockingMode,
-    #[schema(value_type = String)]
-    pub custom_block_ipv4: std::net::Ipv4Addr,
-    #[schema(value_type = String)]
-    pub custom_block_ipv6: std::net::Ipv6Addr,
-    pub blocked_ttl_secs: u32,
+	pub enabled: bool,
+	pub blocking_mode: BlockingMode,
+	#[schema(value_type = String)]
+	pub custom_block_ipv4: std::net::Ipv4Addr,
+	#[schema(value_type = String)]
+	pub custom_block_ipv6: std::net::Ipv6Addr,
+	pub blocked_ttl_secs: u32,
 }
 
 #[utoipa::path(
@@ -400,26 +400,26 @@ pub struct FilteringSettings {
     responses((status = 200, body = OkResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn put_filtering(
-    State(state): State<AppState>,
-    Json(body): Json<FilteringSettings>,
+	State(state): State<AppState>,
+	Json(body): Json<FilteringSettings>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.filtering.enabled = body.enabled;
-    cfg.filtering.blocking_mode = body.blocking_mode;
-    cfg.filtering.custom_block_ipv4 = body.custom_block_ipv4;
-    cfg.filtering.custom_block_ipv6 = body.custom_block_ipv6;
-    cfg.filtering.blocked_ttl_secs = body.blocked_ttl_secs;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.filtering.enabled = body.enabled;
+	cfg.filtering.blocking_mode = body.blocking_mode;
+	cfg.filtering.custom_block_ipv4 = body.custom_block_ipv4;
+	cfg.filtering.custom_block_ipv6 = body.custom_block_ipv6;
+	cfg.filtering.blocked_ttl_secs = body.blocked_ttl_secs;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 /// Response for server-config updates: bind changes only take effect on restart.
 #[derive(Serialize, ToSchema)]
 pub struct ServerUpdateResponse {
-    pub ok: bool,
-    pub restart_required: bool,
+	pub ok: bool,
+	pub restart_required: bool,
 }
 
 #[utoipa::path(
@@ -430,20 +430,20 @@ pub struct ServerUpdateResponse {
     responses((status = 200, body = ServerUpdateResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn put_server(
-    State(state): State<AppState>,
-    Json(body): Json<ServerConfig>,
+	State(state): State<AppState>,
+	Json(body): Json<ServerConfig>,
 ) -> ApiResult<Json<ServerUpdateResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    let restart_required =
-        cfg.server.dns_bind != body.dns_bind || cfg.server.http_bind != body.http_bind;
-    cfg.server = body;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(Json(ServerUpdateResponse {
-        ok: true,
-        restart_required,
-    }))
+	let (mut cfg, _update) = state.begin_update().await;
+	let restart_required =
+		cfg.server.dns_bind != body.dns_bind || cfg.server.http_bind != body.http_bind;
+	cfg.server = body;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(Json(ServerUpdateResponse {
+		ok: true,
+		restart_required,
+	}))
 }
 
 #[utoipa::path(
@@ -454,15 +454,15 @@ pub async fn put_server(
     responses((status = 200, body = OkResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn put_querylog(
-    State(state): State<AppState>,
-    Json(body): Json<QueryLogConfig>,
+	State(state): State<AppState>,
+	Json(body): Json<QueryLogConfig>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.query_log = body;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.query_log = body;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[utoipa::path(
@@ -473,15 +473,15 @@ pub async fn put_querylog(
     responses((status = 200, body = OkResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn put_stats_cfg(
-    State(state): State<AppState>,
-    Json(body): Json<StatsConfig>,
+	State(state): State<AppState>,
+	Json(body): Json<StatsConfig>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.stats = body;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.stats = body;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[utoipa::path(
@@ -492,24 +492,24 @@ pub async fn put_stats_cfg(
     responses((status = 200, body = OkResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn put_privacy(
-    State(state): State<AppState>,
-    Json(body): Json<PrivacyConfig>,
+	State(state): State<AppState>,
+	Json(body): Json<PrivacyConfig>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.privacy = body;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.privacy = body;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 /// The filtering overview: lists, custom rules, and current mode.
 #[derive(Serialize, ToSchema)]
 pub struct FiltersResponse {
-    pub lists: Vec<FilterListConfig>,
-    pub custom_rules: String,
-    pub enabled: bool,
-    pub blocking_mode: BlockingMode,
+	pub lists: Vec<FilterListConfig>,
+	pub custom_rules: String,
+	pub enabled: bool,
+	pub blocking_mode: BlockingMode,
 }
 
 #[utoipa::path(
@@ -519,18 +519,18 @@ pub struct FiltersResponse {
     responses((status = 200, body = FiltersResponse), (status = 401, body = ErrorResponse))
 )]
 pub async fn get_filters(State(state): State<AppState>) -> Json<FiltersResponse> {
-    let cfg = state.config.read().await;
-    Json(FiltersResponse {
-        lists: cfg.filtering.lists.clone(),
-        custom_rules: cfg.filtering.custom_rules.clone(),
-        enabled: cfg.filtering.enabled,
-        blocking_mode: cfg.filtering.blocking_mode,
-    })
+	let cfg = state.config.read().await;
+	Json(FiltersResponse {
+		lists: cfg.filtering.lists.clone(),
+		custom_rules: cfg.filtering.custom_rules.clone(),
+		enabled: cfg.filtering.enabled,
+		blocking_mode: cfg.filtering.blocking_mode,
+	})
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct CustomRules {
-    pub rules: String,
+	pub rules: String,
 }
 
 #[utoipa::path(
@@ -541,32 +541,32 @@ pub struct CustomRules {
     responses((status = 200, body = OkResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn put_custom_rules(
-    State(state): State<AppState>,
-    Json(body): Json<CustomRules>,
+	State(state): State<AppState>,
+	Json(body): Json<CustomRules>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    cfg.filtering.custom_rules = body.rules;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	cfg.filtering.custom_rules = body.rules;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct AddRule {
-    /// A single rule line to append to the custom rules, e.g. `@@||example.com^`
-    /// or `||ads.example.com^`. Used by the query-log "allow/block" actions.
-    pub rule: String,
+	/// A single rule line to append to the custom rules, e.g. `@@||example.com^`
+	/// or `||ads.example.com^`. Used by the query-log "allow/block" actions.
+	pub rule: String,
 }
 
 /// Result of appending a single custom rule.
 #[derive(Serialize, ToSchema)]
 pub struct AddRuleResponse {
-    pub ok: bool,
-    /// The (trimmed) rule that was processed.
-    pub rule: String,
-    /// `false` when the rule already existed (the append was a no-op).
-    pub added: bool,
+	pub ok: bool,
+	/// The (trimmed) rule that was processed.
+	pub rule: String,
+	/// `false` when the rule already existed (the append was a no-op).
+	pub added: bool,
 }
 
 #[utoipa::path(
@@ -577,77 +577,77 @@ pub struct AddRuleResponse {
     responses((status = 200, body = AddRuleResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn add_custom_rule(
-    State(state): State<AppState>,
-    Json(body): Json<AddRule>,
+	State(state): State<AppState>,
+	Json(body): Json<AddRule>,
 ) -> ApiResult<Json<AddRuleResponse>> {
-    let rule = body.rule.trim().to_string();
-    if rule.is_empty() {
-        return Err(ApiError::BadRequest("empty rule".into()));
-    }
-    let (mut cfg, _update) = state.begin_update().await;
-    let already = cfg.filtering.custom_rules.lines().any(|l| l.trim() == rule);
-    if !already {
-        if !cfg.filtering.custom_rules.is_empty() && !cfg.filtering.custom_rules.ends_with('\n') {
-            cfg.filtering.custom_rules.push('\n');
-        }
-        cfg.filtering.custom_rules.push_str(&rule);
-        cfg.filtering.custom_rules.push('\n');
-        apply_config(&state, cfg)
-            .await
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    }
-    Ok(Json(AddRuleResponse {
-        ok: true,
-        rule,
-        added: !already,
-    }))
+	let rule = body.rule.trim().to_string();
+	if rule.is_empty() {
+		return Err(ApiError::BadRequest("empty rule".into()));
+	}
+	let (mut cfg, _update) = state.begin_update().await;
+	let already = cfg.filtering.custom_rules.lines().any(|l| l.trim() == rule);
+	if !already {
+		if !cfg.filtering.custom_rules.is_empty() && !cfg.filtering.custom_rules.ends_with('\n') {
+			cfg.filtering.custom_rules.push('\n');
+		}
+		cfg.filtering.custom_rules.push_str(&rule);
+		cfg.filtering.custom_rules.push('\n');
+		apply_config(&state, cfg)
+			.await
+			.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	}
+	Ok(Json(AddRuleResponse {
+		ok: true,
+		rule,
+		added: !already,
+	}))
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct NewList {
-    pub name: String,
-    #[serde(default)]
-    pub url: Option<String>,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    /// Optional inline content (when no URL is given).
-    #[serde(default)]
-    pub content: Option<String>,
+	pub name: String,
+	#[serde(default)]
+	pub url: Option<String>,
+	#[serde(default = "default_true")]
+	pub enabled: bool,
+	/// Optional inline content (when no URL is given).
+	#[serde(default)]
+	pub content: Option<String>,
 }
 
 fn default_true() -> bool {
-    true
+	true
 }
 
 /// Result of creating a filter list.
 #[derive(Serialize, ToSchema)]
 pub struct AddListResponse {
-    pub ok: bool,
-    /// The id assigned to the new list.
-    pub id: u32,
+	pub ok: bool,
+	/// The id assigned to the new list.
+	pub id: u32,
 }
 
 /// Fetch a remote filter list's text.
 async fn fetch_list(url: &str) -> Result<String, ApiError> {
-    let client = reqwest::Client::builder()
-        .user_agent("bulwark")
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(internal)?;
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| ApiError::BadRequest(format!("fetch failed: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(ApiError::BadRequest(format!(
-            "fetch status {}",
-            resp.status()
-        )));
-    }
-    resp.text()
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))
+	let client = reqwest::Client::builder()
+		.user_agent("bulwark")
+		.timeout(Duration::from_secs(30))
+		.build()
+		.map_err(internal)?;
+	let resp = client
+		.get(url)
+		.send()
+		.await
+		.map_err(|e| ApiError::BadRequest(format!("fetch failed: {e}")))?;
+	if !resp.status().is_success() {
+		return Err(ApiError::BadRequest(format!(
+			"fetch status {}",
+			resp.status()
+		)));
+	}
+	resp.text()
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))
 }
 
 #[utoipa::path(
@@ -658,39 +658,39 @@ async fn fetch_list(url: &str) -> Result<String, ApiError> {
     responses((status = 200, body = AddListResponse), (status = 400, body = ErrorResponse))
 )]
 pub async fn add_list(
-    State(state): State<AppState>,
-    Json(body): Json<NewList>,
+	State(state): State<AppState>,
+	Json(body): Json<NewList>,
 ) -> ApiResult<Json<AddListResponse>> {
-    // Do not hold the update lock during network I/O.
-    let text = if let Some(url) = &body.url {
-        fetch_list(url).await?
-    } else {
-        body.content.clone().unwrap_or_default()
-    };
+	// Do not hold the update lock during network I/O.
+	let text = if let Some(url) = &body.url {
+		fetch_list(url).await?
+	} else {
+		body.content.clone().unwrap_or_default()
+	};
 
-    let (mut cfg, _update) = state.begin_update().await;
-    // Allocate IDs under the update lock.
-    let id = cfg.next_list_id();
-    write_list_text(&state.paths, id, &text).map_err(internal)?;
-    cfg.filtering.lists.push(FilterListConfig {
-        id,
-        name: body.name,
-        url: body.url,
-        enabled: body.enabled,
-        rule_count: 0,
-        last_updated: Some(now_ms()),
-    });
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(Json(AddListResponse { ok: true, id }))
+	let (mut cfg, _update) = state.begin_update().await;
+	// Allocate IDs under the update lock.
+	let id = cfg.next_list_id();
+	write_list_text(&state.paths, id, &text).map_err(internal)?;
+	cfg.filtering.lists.push(FilterListConfig {
+		id,
+		name: body.name,
+		url: body.url,
+		enabled: body.enabled,
+		rule_count: 0,
+		last_updated: Some(now_ms()),
+	});
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(Json(AddListResponse { ok: true, id }))
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct ListUpdate {
-    pub name: Option<String>,
-    pub url: Option<String>,
-    pub enabled: Option<bool>,
+	pub name: Option<String>,
+	pub url: Option<String>,
+	pub enabled: Option<bool>,
 }
 
 #[utoipa::path(
@@ -702,30 +702,30 @@ pub struct ListUpdate {
     responses((status = 200, body = OkResponse), (status = 404, body = ErrorResponse))
 )]
 pub async fn update_list(
-    State(state): State<AppState>,
-    Path(id): Path<u32>,
-    Json(body): Json<ListUpdate>,
+	State(state): State<AppState>,
+	Path(id): Path<u32>,
+	Json(body): Json<ListUpdate>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    let list = cfg
-        .filtering
-        .lists
-        .iter_mut()
-        .find(|l| l.id == id)
-        .ok_or_else(|| ApiError::NotFound(format!("list {id}")))?;
-    if let Some(n) = body.name {
-        list.name = n;
-    }
-    if let Some(u) = body.url {
-        list.url = Some(u);
-    }
-    if let Some(e) = body.enabled {
-        list.enabled = e;
-    }
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	let list = cfg
+		.filtering
+		.lists
+		.iter_mut()
+		.find(|l| l.id == id)
+		.ok_or_else(|| ApiError::NotFound(format!("list {id}")))?;
+	if let Some(n) = body.name {
+		list.name = n;
+	}
+	if let Some(u) = body.url {
+		list.url = Some(u);
+	}
+	if let Some(e) = body.enabled {
+		list.enabled = e;
+	}
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[utoipa::path(
@@ -736,20 +736,20 @@ pub async fn update_list(
     responses((status = 200, body = OkResponse), (status = 404, body = ErrorResponse))
 )]
 pub async fn delete_list(
-    State(state): State<AppState>,
-    Path(id): Path<u32>,
+	State(state): State<AppState>,
+	Path(id): Path<u32>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    let before = cfg.filtering.lists.len();
-    cfg.filtering.lists.retain(|l| l.id != id);
-    if cfg.filtering.lists.len() == before {
-        return Err(ApiError::NotFound(format!("list {id}")));
-    }
-    let _ = std::fs::remove_file(state.paths.list_file(id));
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	let before = cfg.filtering.lists.len();
+	cfg.filtering.lists.retain(|l| l.id != id);
+	if cfg.filtering.lists.len() == before {
+		return Err(ApiError::NotFound(format!("list {id}")));
+	}
+	let _ = std::fs::remove_file(state.paths.list_file(id));
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[utoipa::path(
@@ -760,66 +760,66 @@ pub async fn delete_list(
     responses((status = 200, body = OkResponse), (status = 400, body = ErrorResponse), (status = 404, body = ErrorResponse))
 )]
 pub async fn refresh_list(
-    State(state): State<AppState>,
-    Path(id): Path<u32>,
+	State(state): State<AppState>,
+	Path(id): Path<u32>,
 ) -> ApiResult<Json<OkResponse>> {
-    let url = {
-        let cfg = state.config.read().await;
-        let list = cfg
-            .filtering
-            .lists
-            .iter()
-            .find(|l| l.id == id)
-            .ok_or_else(|| ApiError::NotFound(format!("list {id}")))?;
-        list.url.clone()
-    };
-    let Some(url) = url else {
-        return Err(ApiError::BadRequest("list has no URL to refresh".into()));
-    };
-    let text = fetch_list(&url).await?;
-    write_list_text(&state.paths, id, &text).map_err(internal)?;
+	let url = {
+		let cfg = state.config.read().await;
+		let list = cfg
+			.filtering
+			.lists
+			.iter()
+			.find(|l| l.id == id)
+			.ok_or_else(|| ApiError::NotFound(format!("list {id}")))?;
+		list.url.clone()
+	};
+	let Some(url) = url else {
+		return Err(ApiError::BadRequest("list has no URL to refresh".into()));
+	};
+	let text = fetch_list(&url).await?;
+	write_list_text(&state.paths, id, &text).map_err(internal)?;
 
-    let (mut cfg, _update) = state.begin_update().await;
-    if let Some(list) = cfg.filtering.lists.iter_mut().find(|l| l.id == id) {
-        list.last_updated = Some(now_ms());
-    }
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	if let Some(list) = cfg.filtering.lists.iter_mut().find(|l| l.id == id) {
+		list.last_updated = Some(now_ms());
+	}
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct CheckRequest {
-    pub domain: String,
-    #[serde(default)]
-    pub qtype: Option<String>,
+	pub domain: String,
+	#[serde(default)]
+	pub qtype: Option<String>,
 }
 
 /// The filtering verdict for a domain probe.
 #[derive(Serialize, ToSchema)]
 pub struct CheckResponse {
-    /// One of `allow`, `block`, or `rewrite`.
-    pub action: String,
-    /// The matching rule text, if any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rule: Option<String>,
-    /// The filter list responsible, present whenever a rule matched
-    /// (`Custom rules` for user-written rules).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub list_name: Option<String>,
+	/// One of `allow`, `block`, or `rewrite`.
+	pub action: String,
+	/// The matching rule text, if any.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub rule: Option<String>,
+	/// The filter list responsible, present whenever a rule matched
+	/// (`Custom rules` for user-written rules).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub list_name: Option<String>,
 }
 
 /// Maps list IDs to display names; ID 0 is custom rules.
 fn list_names(cfg: &Config) -> std::collections::HashMap<u32, String> {
-    let mut m: std::collections::HashMap<u32, String> = cfg
-        .filtering
-        .lists
-        .iter()
-        .map(|l| (l.id, l.name.clone()))
-        .collect();
-    m.insert(0, "Custom rules".to_string());
-    m
+	let mut m: std::collections::HashMap<u32, String> = cfg
+		.filtering
+		.lists
+		.iter()
+		.map(|l| (l.id, l.name.clone()))
+		.collect();
+	m.insert(0, "Custom rules".to_string());
+	m
 }
 
 #[utoipa::path(
@@ -830,34 +830,34 @@ fn list_names(cfg: &Config) -> std::collections::HashMap<u32, String> {
     responses((status = 200, body = CheckResponse), (status = 401, body = ErrorResponse))
 )]
 pub async fn check_domain(
-    State(state): State<AppState>,
-    Json(body): Json<CheckRequest>,
+	State(state): State<AppState>,
+	Json(body): Json<CheckRequest>,
 ) -> Json<CheckResponse> {
-    let filter = state.engine.filter_snapshot();
-    let domain = body.domain.trim_end_matches('.').to_ascii_lowercase();
-    let qtype = body
-        .qtype
-        .unwrap_or_else(|| "A".into())
-        .to_ascii_uppercase();
-    let ci = ClientInfo::default();
-    let verdict = filter.check(&domain, &qtype, &ci);
-    let names = list_names(&*state.config.read().await);
-    let attribute = |info: bulwark_filter::MatchInfo, action: &str| CheckResponse {
-        action: action.into(),
-        rule: Some(info.rule),
-        list_name: names.get(&info.list_id).cloned(),
-    };
-    let resp = match verdict {
-        Verdict::Allow { rule: Some(info) } => attribute(info, "allow"),
-        Verdict::Allow { rule: None } => CheckResponse {
-            action: "allow".into(),
-            rule: None,
-            list_name: None,
-        },
-        Verdict::Block(info) => attribute(info, "block"),
-        Verdict::Rewrite { info, .. } => attribute(info, "rewrite"),
-    };
-    Json(resp)
+	let filter = state.engine.filter_snapshot();
+	let domain = body.domain.trim_end_matches('.').to_ascii_lowercase();
+	let qtype = body
+		.qtype
+		.unwrap_or_else(|| "A".into())
+		.to_ascii_uppercase();
+	let ci = ClientInfo::default();
+	let verdict = filter.check(&domain, &qtype, &ci);
+	let names = list_names(&*state.config.read().await);
+	let attribute = |info: bulwark_filter::MatchInfo, action: &str| CheckResponse {
+		action: action.into(),
+		rule: Some(info.rule),
+		list_name: names.get(&info.list_id).cloned(),
+	};
+	let resp = match verdict {
+		Verdict::Allow { rule: Some(info) } => attribute(info, "allow"),
+		Verdict::Allow { rule: None } => CheckResponse {
+			action: "allow".into(),
+			rule: None,
+			list_name: None,
+		},
+		Verdict::Block(info) => attribute(info, "block"),
+		Verdict::Rewrite { info, .. } => attribute(info, "rewrite"),
+	};
+	Json(resp)
 }
 
 #[utoipa::path(
@@ -867,34 +867,34 @@ pub async fn check_domain(
     responses((status = 200, body = Vec<ClientConfig>), (status = 401, body = ErrorResponse))
 )]
 pub async fn get_clients(State(state): State<AppState>) -> Json<Vec<ClientConfig>> {
-    let cfg = state.config.read().await;
-    Json(cfg.clients.clone())
+	let cfg = state.config.read().await;
+	Json(cfg.clients.clone())
 }
 
 /// Editable fields of a client. The `id` is server-assigned and never part of
 /// the request body — it's allocated on create and taken from the path on update.
 #[derive(Deserialize, ToSchema)]
 pub struct ClientInput {
-    pub name: String,
-    #[serde(default)]
-    pub ids: Vec<String>,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default = "default_true")]
-    pub filtering_enabled: bool,
+	pub name: String,
+	#[serde(default)]
+	pub ids: Vec<String>,
+	#[serde(default)]
+	pub tags: Vec<String>,
+	#[serde(default = "default_true")]
+	pub filtering_enabled: bool,
 }
 
 /// A random hex id not already in use by an existing client.
 fn new_client_id(existing: &[ClientConfig]) -> String {
-    use rand::RngCore;
-    loop {
-        let mut bytes = [0u8; 8];
-        rand::rng().fill_bytes(&mut bytes);
-        let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        if !existing.iter().any(|c| c.id == id) {
-            return id;
-        }
-    }
+	use rand::RngCore;
+	loop {
+		let mut bytes = [0u8; 8];
+		rand::rng().fill_bytes(&mut bytes);
+		let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+		if !existing.iter().any(|c| c.id == id) {
+			return id;
+		}
+	}
 }
 
 #[utoipa::path(
@@ -905,25 +905,25 @@ fn new_client_id(existing: &[ClientConfig]) -> String {
     responses((status = 200, body = ClientConfig), (status = 400, body = ErrorResponse))
 )]
 pub async fn post_client(
-    State(state): State<AppState>,
-    Json(body): Json<ClientInput>,
+	State(state): State<AppState>,
+	Json(body): Json<ClientInput>,
 ) -> ApiResult<Json<ClientConfig>> {
-    if body.name.trim().is_empty() {
-        return Err(ApiError::BadRequest("client name must not be empty".into()));
-    }
-    let (mut cfg, _update) = state.begin_update().await;
-    let client = ClientConfig {
-        id: new_client_id(&cfg.clients),
-        name: body.name,
-        ids: body.ids,
-        tags: body.tags,
-        filtering_enabled: body.filtering_enabled,
-    };
-    cfg.clients.push(client.clone());
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(Json(client))
+	if body.name.trim().is_empty() {
+		return Err(ApiError::BadRequest("client name must not be empty".into()));
+	}
+	let (mut cfg, _update) = state.begin_update().await;
+	let client = ClientConfig {
+		id: new_client_id(&cfg.clients),
+		name: body.name,
+		ids: body.ids,
+		tags: body.tags,
+		filtering_enabled: body.filtering_enabled,
+	};
+	cfg.clients.push(client.clone());
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(Json(client))
 }
 
 #[utoipa::path(
@@ -939,27 +939,27 @@ pub async fn post_client(
     )
 )]
 pub async fn put_client(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(body): Json<ClientInput>,
+	State(state): State<AppState>,
+	Path(id): Path<String>,
+	Json(body): Json<ClientInput>,
 ) -> ApiResult<Json<OkResponse>> {
-    if body.name.trim().is_empty() {
-        return Err(ApiError::BadRequest("client name must not be empty".into()));
-    }
-    let (mut cfg, _update) = state.begin_update().await;
-    let client = cfg
-        .clients
-        .iter_mut()
-        .find(|c| c.id == id)
-        .ok_or_else(|| ApiError::NotFound(format!("client {id}")))?;
-    client.name = body.name;
-    client.ids = body.ids;
-    client.tags = body.tags;
-    client.filtering_enabled = body.filtering_enabled;
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	if body.name.trim().is_empty() {
+		return Err(ApiError::BadRequest("client name must not be empty".into()));
+	}
+	let (mut cfg, _update) = state.begin_update().await;
+	let client = cfg
+		.clients
+		.iter_mut()
+		.find(|c| c.id == id)
+		.ok_or_else(|| ApiError::NotFound(format!("client {id}")))?;
+	client.name = body.name;
+	client.ids = body.ids;
+	client.tags = body.tags;
+	client.filtering_enabled = body.filtering_enabled;
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[utoipa::path(
@@ -970,31 +970,31 @@ pub async fn put_client(
     responses((status = 200, body = OkResponse), (status = 404, body = ErrorResponse))
 )]
 pub async fn delete_client(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
+	State(state): State<AppState>,
+	Path(id): Path<String>,
 ) -> ApiResult<Json<OkResponse>> {
-    let (mut cfg, _update) = state.begin_update().await;
-    let before = cfg.clients.len();
-    cfg.clients.retain(|c| c.id != id);
-    if cfg.clients.len() == before {
-        return Err(ApiError::NotFound(format!("client {id}")));
-    }
-    apply_config(&state, cfg)
-        .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    Ok(OkResponse::ok())
+	let (mut cfg, _update) = state.begin_update().await;
+	let before = cfg.clients.len();
+	cfg.clients.retain(|c| c.id != id);
+	if cfg.clients.len() == before {
+		return Err(ApiError::NotFound(format!("client {id}")));
+	}
+	apply_config(&state, cfg)
+		.await
+		.map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	Ok(OkResponse::ok())
 }
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct TopQuery {
-    /// How many entries to include in each top-N list.
-    #[serde(default = "default_top")]
-    pub top: usize,
+	/// How many entries to include in each top-N list.
+	#[serde(default = "default_top")]
+	pub top: usize,
 }
 
 fn default_top() -> usize {
-    15
+	15
 }
 
 #[utoipa::path(
@@ -1005,13 +1005,13 @@ fn default_top() -> usize {
     responses((status = 200, body = StatsResponse), (status = 401, body = ErrorResponse))
 )]
 pub async fn get_stats(
-    State(state): State<AppState>,
-    Query(q): Query<TopQuery>,
+	State(state): State<AppState>,
+	Query(q): Query<TopQuery>,
 ) -> Json<StatsResponse> {
-    let clients = state.engine.clients();
-    let summary = state.engine.stats().snapshot(q.top, &clients);
-    let cache = state.engine.cache();
-    Json(StatsResponse::new(summary, cache.len(), cache.counters()))
+	let clients = state.engine.clients();
+	let summary = state.engine.stats().snapshot(q.top, &clients);
+	let cache = state.engine.cache();
+	Json(StatsResponse::new(summary, cache.len(), cache.counters()))
 }
 
 #[utoipa::path(
@@ -1021,31 +1021,31 @@ pub async fn get_stats(
     responses((status = 200, body = OkResponse), (status = 401, body = ErrorResponse))
 )]
 pub async fn reset_stats(State(state): State<AppState>) -> Json<OkResponse> {
-    state.engine.stats().reset();
-    state.engine.cache().reset_counters();
-    OkResponse::ok()
+	state.engine.stats().reset();
+	state.engine.cache().reset_counters();
+	OkResponse::ok()
 }
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct LogQuery {
-    /// Case-insensitive substring match on the question name.
-    #[serde(default)]
-    pub search: Option<String>,
-    /// Match a specific client (IP or name).
-    #[serde(default)]
-    pub client: Option<String>,
-    /// Only return blocked entries.
-    #[serde(default)]
-    pub blocked_only: bool,
-    #[serde(default)]
-    pub offset: usize,
-    #[serde(default = "default_limit")]
-    pub limit: usize,
+	/// Case-insensitive substring match on the question name.
+	#[serde(default)]
+	pub search: Option<String>,
+	/// Match a specific client (IP or name).
+	#[serde(default)]
+	pub client: Option<String>,
+	/// Only return blocked entries.
+	#[serde(default)]
+	pub blocked_only: bool,
+	#[serde(default)]
+	pub offset: usize,
+	#[serde(default = "default_limit")]
+	pub limit: usize,
 }
 
 fn default_limit() -> usize {
-    100
+	100
 }
 
 #[utoipa::path(
@@ -1056,35 +1056,35 @@ fn default_limit() -> usize {
     responses((status = 200, body = QueryLogResponse), (status = 401, body = ErrorResponse))
 )]
 pub async fn get_querylog(
-    State(state): State<AppState>,
-    Query(q): Query<LogQuery>,
+	State(state): State<AppState>,
+	Query(q): Query<LogQuery>,
 ) -> ApiResult<Json<QueryLogResponse>> {
-    let filter = bulwark_engine::querylog::LogFilter {
-        search: q.search,
-        client: q.client,
-        blocked_only: q.blocked_only,
-    };
-    let clients = state.engine.clients();
-    let page = state
-        .store
-        .query(&filter, q.offset, q.limit.min(1000), &clients)
-        .await
-        .map_err(internal)?;
+	let filter = bulwark_engine::querylog::LogFilter {
+		search: q.search,
+		client: q.client,
+		blocked_only: q.blocked_only,
+	};
+	let clients = state.engine.clients();
+	let page = state
+		.store
+		.query(&filter, q.offset, q.limit.min(1000), &clients)
+		.await
+		.map_err(internal)?;
 
-    let names = list_names(&*state.config.read().await);
-    let entries: Vec<LogEntryView> = page
-        .entries
-        .into_iter()
-        .map(|entry| {
-            let list_name = entry.list_id().and_then(|id| names.get(&id).cloned());
-            let client_name = clients.name_for_str(&entry.client_ip).map(str::to_string);
-            LogEntryView::new(entry, list_name, client_name)
-        })
-        .collect();
-    Ok(Json(QueryLogResponse {
-        entries,
-        total: page.total,
-    }))
+	let names = list_names(&*state.config.read().await);
+	let entries: Vec<LogEntryView> = page
+		.entries
+		.into_iter()
+		.map(|entry| {
+			let list_name = entry.list_id().and_then(|id| names.get(&id).cloned());
+			let client_name = clients.name_for_str(&entry.client_ip).map(str::to_string);
+			LogEntryView::new(entry, list_name, client_name)
+		})
+		.collect();
+	Ok(Json(QueryLogResponse {
+		entries,
+		total: page.total,
+	}))
 }
 
 #[utoipa::path(
@@ -1094,8 +1094,8 @@ pub async fn get_querylog(
     responses((status = 200, body = OkResponse), (status = 401, body = ErrorResponse))
 )]
 pub async fn clear_querylog(State(state): State<AppState>) -> ApiResult<Json<OkResponse>> {
-    state.store.clear().await.map_err(internal)?;
-    Ok(OkResponse::ok())
+	state.store.clear().await.map_err(internal)?;
+	Ok(OkResponse::ok())
 }
 
 #[utoipa::path(
@@ -1105,28 +1105,28 @@ pub async fn clear_querylog(State(state): State<AppState>) -> ApiResult<Json<OkR
     responses((status = 200, body = Vec<UpstreamStatDto>), (status = 401, body = ErrorResponse))
 )]
 pub async fn get_upstreams(State(state): State<AppState>) -> Json<Vec<UpstreamStatDto>> {
-    Json(
-        state
-            .engine
-            .pool()
-            .stats()
-            .into_iter()
-            .map(Into::into)
-            .collect(),
-    )
+	Json(
+		state
+			.engine
+			.pool()
+			.stats()
+			.into_iter()
+			.map(Into::into)
+			.collect(),
+	)
 }
 
 #[derive(Deserialize, ToSchema)]
 pub struct TestUpstream {
-    pub spec: String,
+	pub spec: String,
 }
 
 /// The result of a one-off upstream connectivity test.
 #[derive(Serialize, ToSchema)]
 pub struct TestResult {
-    pub ok: bool,
-    pub rtt_ms: Option<f64>,
-    pub error: Option<String>,
+	pub ok: bool,
+	pub rtt_ms: Option<f64>,
+	pub error: Option<String>,
 }
 
 #[utoipa::path(
@@ -1137,66 +1137,66 @@ pub struct TestResult {
     responses((status = 200, body = TestResult), (status = 400, body = ErrorResponse))
 )]
 pub async fn test_upstream(
-    State(state): State<AppState>,
-    Json(body): Json<TestUpstream>,
+	State(state): State<AppState>,
+	Json(body): Json<TestUpstream>,
 ) -> ApiResult<Json<TestResult>> {
-    UpstreamSpec::parse(&body.spec).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    let bootstrap = state.engine.pool().bootstrap().clone();
-    match test_spec(&body.spec, bootstrap, Duration::from_secs(8)).await {
-        Ok(rtt) => Ok(Json(TestResult {
-            ok: true,
-            rtt_ms: Some(rtt.as_secs_f64() * 1000.0),
-            error: None,
-        })),
-        Err(e) => Ok(Json(TestResult {
-            ok: false,
-            rtt_ms: None,
-            error: Some(e.to_string()),
-        })),
-    }
+	UpstreamSpec::parse(&body.spec).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+	let bootstrap = state.engine.pool().bootstrap().clone();
+	match test_spec(&body.spec, bootstrap, Duration::from_secs(8)).await {
+		Ok(rtt) => Ok(Json(TestResult {
+			ok: true,
+			rtt_ms: Some(rtt.as_secs_f64() * 1000.0),
+			error: None,
+		})),
+		Err(e) => Ok(Json(TestResult {
+			ok: false,
+			rtt_ms: None,
+			error: Some(e.to_string()),
+		})),
+	}
 }
 
 fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+	std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|d| d.as_millis() as i64)
+		.unwrap_or(0)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+	use super::*;
 
-    fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
-        let mut h = HeaderMap::new();
-        for (k, v) in pairs {
-            h.insert(
-                header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
-                v.parse().unwrap(),
-            );
-        }
-        h
-    }
+	fn hm(pairs: &[(&str, &str)]) -> HeaderMap {
+		let mut h = HeaderMap::new();
+		for (k, v) in pairs {
+			h.insert(
+				header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+				v.parse().unwrap(),
+			);
+		}
+		h
+	}
 
-    #[test]
-    fn origin_host_fallback() {
-        assert!(origin_matches_host(&hm(&[("host", "bulwark.local")])));
-        assert!(origin_matches_host(&hm(&[
-            ("host", "bulwark.local"),
-            ("origin", "http://bulwark.local"),
-        ])));
-        assert!(!origin_matches_host(&hm(&[
-            ("host", "bulwark.local"),
-            ("origin", "http://evil.example"),
-        ])));
-    }
+	#[test]
+	fn origin_host_fallback() {
+		assert!(origin_matches_host(&hm(&[("host", "bulwark.local")])));
+		assert!(origin_matches_host(&hm(&[
+			("host", "bulwark.local"),
+			("origin", "http://bulwark.local"),
+		])));
+		assert!(!origin_matches_host(&hm(&[
+			("host", "bulwark.local"),
+			("origin", "http://evil.example"),
+		])));
+	}
 
-    #[test]
-    fn secure_flag_only_when_https() {
-        assert!(session_cookie("t", true).contains("; Secure"));
-        assert!(!session_cookie("t", false).contains("Secure"));
-        assert!(is_https(&hm(&[("x-forwarded-proto", "https")])));
-        assert!(!is_https(&hm(&[("x-forwarded-proto", "http")])));
-        assert!(!is_https(&hm(&[])));
-    }
+	#[test]
+	fn secure_flag_only_when_https() {
+		assert!(session_cookie("t", true).contains("; Secure"));
+		assert!(!session_cookie("t", false).contains("Secure"));
+		assert!(is_https(&hm(&[("x-forwarded-proto", "https")])));
+		assert!(!is_https(&hm(&[("x-forwarded-proto", "http")])));
+		assert!(!is_https(&hm(&[])));
+	}
 }

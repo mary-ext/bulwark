@@ -16,7 +16,7 @@ pub mod transport;
 pub use bootstrap::{Bootstrap, SharedBootstrap};
 pub use error::{Result, UpstreamError};
 pub use pool::{
-    test_spec, PoolEntry, PoolSettings, Resolved, Upstream, UpstreamPool, UpstreamStat,
+	test_spec, PoolEntry, PoolSettings, Resolved, Upstream, UpstreamPool, UpstreamStat,
 };
 pub use spec::{Host, TransportKind, UpstreamSpec};
 pub use transport::{dnssec_ok, QueryKey, Transport};

@@ -27,308 +27,308 @@ const DEFAULT_ALT_SVC_MA: Duration = Duration::from_secs(86_400);
 /// What an `Alt-Svc` response header tells us about HTTP/3 availability.
 #[derive(Debug, PartialEq, Eq)]
 enum AltSvcH3 {
-    /// An `h3` (or `h3-NN`) alternative is offered, valid for this duration.
-    Found(Duration),
-    /// `Alt-Svc: clear` — drop any cached alternative.
-    Clear,
-    /// No HTTP/3 information; leave the cache untouched.
-    Absent,
+	/// An `h3` (or `h3-NN`) alternative is offered, valid for this duration.
+	Found(Duration),
+	/// `Alt-Svc: clear` — drop any cached alternative.
+	Clear,
+	/// No HTTP/3 information; leave the cache untouched.
+	Absent,
 }
 
 /// HTTP/3 strategy for a DoH upstream.
 enum H3Mode {
-    /// Pinned to HTTP/3 (`force_http3`): no Alt-Svc discovery, no fallback.
-    Forced,
-    /// Negotiated: when an advertised HTTP/3 alternative stops being trusted.
-    /// `None` means we have no current advertisement and should use h1/h2.
-    Auto { until: Mutex<Option<Instant>> },
+	/// Pinned to HTTP/3 (`force_http3`): no Alt-Svc discovery, no fallback.
+	Forced,
+	/// Negotiated: when an advertised HTTP/3 alternative stops being trusted.
+	/// `None` means we have no current advertisement and should use h1/h2.
+	Auto { until: Mutex<Option<Instant>> },
 }
 
 pub struct DohTransport {
-    spec: UpstreamSpec,
-    bootstrap: SharedBootstrap,
-    url: String,
-    /// Bootstrap-pinned upstream addresses.
-    ips: Mutex<Option<(Instant, Vec<IpAddr>)>>,
-    /// HTTP/1.1 and HTTP/2 client.
-    client_h12: Mutex<Option<(Instant, reqwest::Client)>>,
-    /// Lazy HTTP/3-only client.
-    client_h3: Mutex<Option<(Instant, reqwest::Client)>>,
-    h3: H3Mode,
-    desc: String,
+	spec: UpstreamSpec,
+	bootstrap: SharedBootstrap,
+	url: String,
+	/// Bootstrap-pinned upstream addresses.
+	ips: Mutex<Option<(Instant, Vec<IpAddr>)>>,
+	/// HTTP/1.1 and HTTP/2 client.
+	client_h12: Mutex<Option<(Instant, reqwest::Client)>>,
+	/// Lazy HTTP/3-only client.
+	client_h3: Mutex<Option<(Instant, reqwest::Client)>>,
+	h3: H3Mode,
+	desc: String,
 }
 
 impl DohTransport {
-    pub fn new(spec: UpstreamSpec, bootstrap: SharedBootstrap) -> Self {
-        let url = format!("https://{}:{}{}", spec.server_name(), spec.port, spec.path);
-        let h3 = if spec.force_http3 {
-            H3Mode::Forced
-        } else {
-            H3Mode::Auto {
-                until: Mutex::new(None),
-            }
-        };
-        Self {
-            desc: url.clone(),
-            url,
-            spec,
-            bootstrap,
-            ips: Mutex::new(None),
-            client_h12: Mutex::new(None),
-            client_h3: Mutex::new(None),
-            h3,
-        }
-    }
+	pub fn new(spec: UpstreamSpec, bootstrap: SharedBootstrap) -> Self {
+		let url = format!("https://{}:{}{}", spec.server_name(), spec.port, spec.path);
+		let h3 = if spec.force_http3 {
+			H3Mode::Forced
+		} else {
+			H3Mode::Auto {
+				until: Mutex::new(None),
+			}
+		};
+		Self {
+			desc: url.clone(),
+			url,
+			spec,
+			bootstrap,
+			ips: Mutex::new(None),
+			client_h12: Mutex::new(None),
+			client_h3: Mutex::new(None),
+			h3,
+		}
+	}
 
-    /// Returns cached bootstrap addresses or refreshes them.
-    async fn ips(&self) -> Result<Vec<IpAddr>> {
-        if let Some((at, ips)) = self.ips.lock().as_ref() {
-            if at.elapsed() < DOH_PIN_TTL {
-                return Ok(ips.clone());
-            }
-        }
-        let host = self.spec.host.to_string();
-        let ips = self.bootstrap.resolve(&host).await?;
-        *self.ips.lock() = Some((Instant::now(), ips.clone()));
-        Ok(ips)
-    }
+	/// Returns cached bootstrap addresses or refreshes them.
+	async fn ips(&self) -> Result<Vec<IpAddr>> {
+		if let Some((at, ips)) = self.ips.lock().as_ref() {
+			if at.elapsed() < DOH_PIN_TTL {
+				return Ok(ips.clone());
+			}
+		}
+		let host = self.spec.host.to_string();
+		let ips = self.bootstrap.resolve(&host).await?;
+		*self.ips.lock() = Some((Instant::now(), ips.clone()));
+		Ok(ips)
+	}
 
-    fn build_client(&self, ips: &[IpAddr], force_h3: bool) -> Result<reqwest::Client> {
-        let host = self.spec.host.to_string();
-        let mut builder = reqwest::Client::builder()
-            .https_only(true)
-            .pool_idle_timeout(UPSTREAM_IDLE_TIMEOUT)
-            .user_agent("bulwark");
-        if force_h3 {
-            builder = builder.http3_prior_knowledge();
-        } else {
-            builder = builder.http2_keep_alive_interval(Duration::from_secs(30));
-        }
-        // Preserve all bootstrap addresses for cross-family fallback.
-        let addrs: Vec<SocketAddr> = ips
-            .iter()
-            .map(|ip| SocketAddr::new(*ip, self.spec.port))
-            .collect();
-        builder = builder.resolve_to_addrs(&host, &addrs);
-        #[cfg(feature = "test-trust-roots")]
-        for der in crate::tlsconf::test_roots::extra_roots() {
-            if let Ok(cert) = reqwest::Certificate::from_der(&der) {
-                builder = builder.add_root_certificate(cert);
-            }
-        }
-        builder
-            .build()
-            .map_err(|e| UpstreamError::Http(e.to_string()))
-    }
+	fn build_client(&self, ips: &[IpAddr], force_h3: bool) -> Result<reqwest::Client> {
+		let host = self.spec.host.to_string();
+		let mut builder = reqwest::Client::builder()
+			.https_only(true)
+			.pool_idle_timeout(UPSTREAM_IDLE_TIMEOUT)
+			.user_agent("bulwark");
+		if force_h3 {
+			builder = builder.http3_prior_knowledge();
+		} else {
+			builder = builder.http2_keep_alive_interval(Duration::from_secs(30));
+		}
+		// Preserve all bootstrap addresses for cross-family fallback.
+		let addrs: Vec<SocketAddr> = ips
+			.iter()
+			.map(|ip| SocketAddr::new(*ip, self.spec.port))
+			.collect();
+		builder = builder.resolve_to_addrs(&host, &addrs);
+		#[cfg(feature = "test-trust-roots")]
+		for der in crate::tlsconf::test_roots::extra_roots() {
+			if let Ok(cert) = reqwest::Certificate::from_der(&der) {
+				builder = builder.add_root_certificate(cert);
+			}
+		}
+		builder
+			.build()
+			.map_err(|e| UpstreamError::Http(e.to_string()))
+	}
 
-    async fn h12(&self) -> Result<reqwest::Client> {
-        if let Some((at, c)) = self.client_h12.lock().as_ref() {
-            if at.elapsed() < DOH_PIN_TTL {
-                return Ok(c.clone());
-            }
-        }
-        let ips = self.ips().await?;
-        let client = self.build_client(&ips, false)?;
-        *self.client_h12.lock() = Some((Instant::now(), client.clone()));
-        Ok(client)
-    }
+	async fn h12(&self) -> Result<reqwest::Client> {
+		if let Some((at, c)) = self.client_h12.lock().as_ref() {
+			if at.elapsed() < DOH_PIN_TTL {
+				return Ok(c.clone());
+			}
+		}
+		let ips = self.ips().await?;
+		let client = self.build_client(&ips, false)?;
+		*self.client_h12.lock() = Some((Instant::now(), client.clone()));
+		Ok(client)
+	}
 
-    async fn h3(&self) -> Result<reqwest::Client> {
-        if let Some((at, c)) = self.client_h3.lock().as_ref() {
-            if at.elapsed() < DOH_PIN_TTL {
-                return Ok(c.clone());
-            }
-        }
-        let ips = self.ips().await?;
-        let client = self.build_client(&ips, true)?;
-        *self.client_h3.lock() = Some((Instant::now(), client.clone()));
-        Ok(client)
-    }
+	async fn h3(&self) -> Result<reqwest::Client> {
+		if let Some((at, c)) = self.client_h3.lock().as_ref() {
+			if at.elapsed() < DOH_PIN_TTL {
+				return Ok(c.clone());
+			}
+		}
+		let ips = self.ips().await?;
+		let client = self.build_client(&ips, true)?;
+		*self.client_h3.lock() = Some((Instant::now(), client.clone()));
+		Ok(client)
+	}
 
-    /// Whether an advertised HTTP/3 alternative is still fresh.
-    fn h3_fresh(&self) -> bool {
-        match &self.h3 {
-            H3Mode::Auto { until } => matches!(*until.lock(), Some(t) if t > Instant::now()),
-            H3Mode::Forced => false,
-        }
-    }
+	/// Whether an advertised HTTP/3 alternative is still fresh.
+	fn h3_fresh(&self) -> bool {
+		match &self.h3 {
+			H3Mode::Auto { until } => matches!(*until.lock(), Some(t) if t > Instant::now()),
+			H3Mode::Forced => false,
+		}
+	}
 
-    /// Updates the learned HTTP/3 alternative.
-    fn learn_alt_svc(&self, decision: AltSvcH3) {
-        let H3Mode::Auto { until } = &self.h3 else {
-            return;
-        };
-        match decision {
-            AltSvcH3::Found(ma) => *until.lock() = Some(Instant::now() + ma),
-            AltSvcH3::Clear => *until.lock() = None,
-            AltSvcH3::Absent => {}
-        }
-    }
+	/// Updates the learned HTTP/3 alternative.
+	fn learn_alt_svc(&self, decision: AltSvcH3) {
+		let H3Mode::Auto { until } = &self.h3 else {
+			return;
+		};
+		match decision {
+			AltSvcH3::Found(ma) => *until.lock() = Some(Instant::now() + ma),
+			AltSvcH3::Clear => *until.lock() = None,
+			AltSvcH3::Absent => {}
+		}
+	}
 
-    async fn query_inner(&self, query: &Message) -> Result<Message> {
-        let original_id = query.metadata.id;
-        let mut body = encode(query)?;
-        body[..2].copy_from_slice(&[0, 0]);
+	async fn query_inner(&self, query: &Message) -> Result<Message> {
+		let original_id = query.metadata.id;
+		let mut body = encode(query)?;
+		body[..2].copy_from_slice(&[0, 0]);
 
-        if matches!(self.h3, H3Mode::Forced) {
-            let client = self.h3().await?;
-            return self
-                .exchange(&client, &body, query, original_id, false, true)
-                .await;
-        }
+		if matches!(self.h3, H3Mode::Forced) {
+			let client = self.h3().await?;
+			return self
+				.exchange(&client, &body, query, original_id, false, true)
+				.await;
+		}
 
-        if self.h3_fresh() {
-            let client = self.h3().await?;
-            match self
-                .exchange(&client, &body, query, original_id, false, true)
-                .await
-            {
-                Ok(msg) => return Ok(msg),
-                Err(e) => {
-                    self.learn_alt_svc(AltSvcH3::Clear);
-                    tracing::debug!(upstream = %self.desc, error = %e, "DoH HTTP/3 failed, falling back to h1/h2");
-                }
-            }
-        }
+		if self.h3_fresh() {
+			let client = self.h3().await?;
+			match self
+				.exchange(&client, &body, query, original_id, false, true)
+				.await
+			{
+				Ok(msg) => return Ok(msg),
+				Err(e) => {
+					self.learn_alt_svc(AltSvcH3::Clear);
+					tracing::debug!(upstream = %self.desc, error = %e, "DoH HTTP/3 failed, falling back to h1/h2");
+				}
+			}
+		}
 
-        let client = self.h12().await?;
-        self.exchange(&client, &body, query, original_id, true, false)
-            .await
-    }
+		let client = self.h12().await?;
+		self.exchange(&client, &body, query, original_id, true, false)
+			.await
+	}
 
-    /// Sends one DoH request and optionally learns Alt-Svc.
-    async fn exchange(
-        &self,
-        client: &reqwest::Client,
-        body: &[u8],
-        expect: &Message,
-        original_id: u16,
-        learn_alt_svc: bool,
-        http3: bool,
-    ) -> Result<Message> {
-        let mut req = client
-            .post(&self.url)
-            .header(reqwest::header::CONTENT_TYPE, DNS_MESSAGE)
-            .header(reqwest::header::ACCEPT, DNS_MESSAGE)
-            .body(body.to_vec());
-        if http3 {
-            req = req.version(reqwest::Version::HTTP_3);
-        }
-        let mut resp = req
-            .send()
-            .await
-            .map_err(|e| UpstreamError::Http(e.to_string()))?;
+	/// Sends one DoH request and optionally learns Alt-Svc.
+	async fn exchange(
+		&self,
+		client: &reqwest::Client,
+		body: &[u8],
+		expect: &Message,
+		original_id: u16,
+		learn_alt_svc: bool,
+		http3: bool,
+	) -> Result<Message> {
+		let mut req = client
+			.post(&self.url)
+			.header(reqwest::header::CONTENT_TYPE, DNS_MESSAGE)
+			.header(reqwest::header::ACCEPT, DNS_MESSAGE)
+			.body(body.to_vec());
+		if http3 {
+			req = req.version(reqwest::Version::HTTP_3);
+		}
+		let mut resp = req
+			.send()
+			.await
+			.map_err(|e| UpstreamError::Http(e.to_string()))?;
 
-        if !resp.status().is_success() {
-            return Err(UpstreamError::Http(format!("status {}", resp.status())));
-        }
+		if !resp.status().is_success() {
+			return Err(UpstreamError::Http(format!("status {}", resp.status())));
+		}
 
-        if learn_alt_svc {
-            if let Some(value) = resp
-                .headers()
-                .get(reqwest::header::ALT_SVC)
-                .and_then(|v| v.to_str().ok())
-            {
-                self.learn_alt_svc(parse_alt_svc_h3(value));
-            }
-        }
+		if learn_alt_svc {
+			if let Some(value) = resp
+				.headers()
+				.get(reqwest::header::ALT_SVC)
+				.and_then(|v| v.to_str().ok())
+			{
+				self.learn_alt_svc(parse_alt_svc_h3(value));
+			}
+		}
 
-        // Enforce the cap for declared and chunked bodies.
-        if resp
-            .content_length()
-            .is_some_and(|n| n as usize > MAX_DOH_BODY)
-        {
-            return Err(UpstreamError::Http("DoH response too large".into()));
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| UpstreamError::Http(e.to_string()))?
-        {
-            if body.len() + chunk.len() > MAX_DOH_BODY {
-                return Err(UpstreamError::Http("DoH response exceeded size cap".into()));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        let mut msg = decode(&body)?;
-        msg.metadata.id = original_id;
-        if !matches_query(expect, &msg) {
-            return Err(UpstreamError::Http(
-                "DoH response does not match query".into(),
-            ));
-        }
-        Ok(msg)
-    }
+		// Enforce the cap for declared and chunked bodies.
+		if resp
+			.content_length()
+			.is_some_and(|n| n as usize > MAX_DOH_BODY)
+		{
+			return Err(UpstreamError::Http("DoH response too large".into()));
+		}
+		let mut body = Vec::new();
+		while let Some(chunk) = resp
+			.chunk()
+			.await
+			.map_err(|e| UpstreamError::Http(e.to_string()))?
+		{
+			if body.len() + chunk.len() > MAX_DOH_BODY {
+				return Err(UpstreamError::Http("DoH response exceeded size cap".into()));
+			}
+			body.extend_from_slice(&chunk);
+		}
+		let mut msg = decode(&body)?;
+		msg.metadata.id = original_id;
+		if !matches_query(expect, &msg) {
+			return Err(UpstreamError::Http(
+				"DoH response does not match query".into(),
+			));
+		}
+		Ok(msg)
+	}
 }
 
 /// Parses an HTTP/3 alternative from an Alt-Svc header.
 fn parse_alt_svc_h3(value: &str) -> AltSvcH3 {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("clear") {
-        return AltSvcH3::Clear;
-    }
-    for entry in value.split(',') {
-        let mut params = entry.split(';').map(str::trim);
-        let Some(proto) = params.next() else { continue };
-        let id = proto.split('=').next().unwrap_or("").trim();
-        if id == "h3" || id.starts_with("h3-") {
-            let ma = params
-                .find_map(|p| p.strip_prefix("ma="))
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(Duration::from_secs)
-                .unwrap_or(DEFAULT_ALT_SVC_MA);
-            return AltSvcH3::Found(ma);
-        }
-    }
-    AltSvcH3::Absent
+	let value = value.trim();
+	if value.eq_ignore_ascii_case("clear") {
+		return AltSvcH3::Clear;
+	}
+	for entry in value.split(',') {
+		let mut params = entry.split(';').map(str::trim);
+		let Some(proto) = params.next() else { continue };
+		let id = proto.split('=').next().unwrap_or("").trim();
+		if id == "h3" || id.starts_with("h3-") {
+			let ma = params
+				.find_map(|p| p.strip_prefix("ma="))
+				.and_then(|s| s.trim().parse::<u64>().ok())
+				.map(Duration::from_secs)
+				.unwrap_or(DEFAULT_ALT_SVC_MA);
+			return AltSvcH3::Found(ma);
+		}
+	}
+	AltSvcH3::Absent
 }
 
 impl Transport for DohTransport {
-    fn query<'a>(&'a self, query: &'a Message) -> BoxFuture<'a, Result<Message>> {
-        self.query_inner(query).boxed()
-    }
+	fn query<'a>(&'a self, query: &'a Message) -> BoxFuture<'a, Result<Message>> {
+		self.query_inner(query).boxed()
+	}
 
-    fn describe(&self) -> &str {
-        &self.desc
-    }
+	fn describe(&self) -> &str {
+		&self.desc
+	}
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+	use super::*;
 
-    #[test]
-    fn alt_svc_advertises_h3() {
-        assert_eq!(
-            parse_alt_svc_h3("h3=\":443\"; ma=2592000"),
-            AltSvcH3::Found(Duration::from_secs(2_592_000))
-        );
-    }
+	#[test]
+	fn alt_svc_advertises_h3() {
+		assert_eq!(
+			parse_alt_svc_h3("h3=\":443\"; ma=2592000"),
+			AltSvcH3::Found(Duration::from_secs(2_592_000))
+		);
+	}
 
-    #[test]
-    fn alt_svc_h3_among_others() {
-        assert_eq!(
-            parse_alt_svc_h3("h2=\":443\"; ma=3600, h3-29=\":443\"; ma=600"),
-            AltSvcH3::Found(Duration::from_secs(600))
-        );
-    }
+	#[test]
+	fn alt_svc_h3_among_others() {
+		assert_eq!(
+			parse_alt_svc_h3("h2=\":443\"; ma=3600, h3-29=\":443\"; ma=600"),
+			AltSvcH3::Found(Duration::from_secs(600))
+		);
+	}
 
-    #[test]
-    fn alt_svc_h3_default_ma() {
-        assert_eq!(
-            parse_alt_svc_h3("h3=\":443\""),
-            AltSvcH3::Found(DEFAULT_ALT_SVC_MA)
-        );
-    }
+	#[test]
+	fn alt_svc_h3_default_ma() {
+		assert_eq!(
+			parse_alt_svc_h3("h3=\":443\""),
+			AltSvcH3::Found(DEFAULT_ALT_SVC_MA)
+		);
+	}
 
-    #[test]
-    fn alt_svc_clear() {
-        assert_eq!(parse_alt_svc_h3("clear"), AltSvcH3::Clear);
-    }
+	#[test]
+	fn alt_svc_clear() {
+		assert_eq!(parse_alt_svc_h3("clear"), AltSvcH3::Clear);
+	}
 
-    #[test]
-    fn alt_svc_no_h3() {
-        assert_eq!(parse_alt_svc_h3("h2=\":443\"; ma=3600"), AltSvcH3::Absent);
-    }
+	#[test]
+	fn alt_svc_no_h3() {
+		assert_eq!(parse_alt_svc_h3("h2=\":443\"; ma=3600"), AltSvcH3::Absent);
+	}
 }
