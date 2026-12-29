@@ -158,7 +158,7 @@
 				<td>{l.name}</td>
 				<td class="mono muted src" title={l.url ?? 'inline'}>{l.url ?? 'inline'}</td>
 				<td>{num(l.rule_count)}</td>
-				<td class="muted nowrap">{l.last_updated ? relTime(l.last_updated) : '—'}</td>
+				<td class="muted nowrap">{l.last_updated ? relTime(l.last_updated, Date.now()) : '—'}</td>
 				<td><Switch checked={l.enabled} onCheckedChange={() => toggleList(l)} /></td>
 				<td class="row-actions">
 					{#if l.url}
@@ -181,7 +181,7 @@
 				<div class="mono muted src" title={l.url ?? 'inline'}>{l.url ?? 'inline'}</div>
 				<div class="list-card-foot">
 					<span class="muted">
-						{num(l.rule_count)} rules · {l.last_updated ? relTime(l.last_updated) : 'never'}
+						{num(l.rule_count)} rules · {l.last_updated ? relTime(l.last_updated, Date.now()) : 'never'}
 					</span>
 					<span class="spacer"></span>
 					{#if l.url}

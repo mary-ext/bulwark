@@ -740,10 +740,11 @@ export function logout(opts?: Oazapfts.RequestOpts) {
 /**
  * returns a page of query-log entries, newest first.
  */
-export function getQuerylog({ search, client, blockedOnly, offset, limit }: {
+export function getQuerylog({ search, client, blockedOnly, after, offset, limit }: {
     search?: string;
     client?: string;
     blockedOnly?: boolean;
+    after?: number;
     offset?: number;
     limit?: number;
 } = {}, opts?: Oazapfts.RequestOpts) {
@@ -757,6 +758,7 @@ export function getQuerylog({ search, client, blockedOnly, offset, limit }: {
         search,
         client,
         blocked_only: blockedOnly,
+        after,
         offset,
         limit
     }))}`, {

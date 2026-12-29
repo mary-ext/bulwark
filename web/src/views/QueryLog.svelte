@@ -23,6 +23,11 @@
 	let offset = $state(0);
 	let live = $state(false); // auto-refresh is opt-in and starts OFF.
 	const limit = 100;
+	const liveIntervalMs = 4000;
+	// the live view only asks for new entries, except that every so often it loads the page again to
+	// notice removed ones.
+	const liveUpdatesPerReload = 15;
+	let now = $state(Date.now());
 
 	let loading = $state(false);
 	let detail = $state<LogEntryView | null>(null);
@@ -32,6 +37,15 @@
 	let loadSeq = 0;
 
 	const load = async () => {
+		await request(null);
+	};
+
+	const loadNew = async () => {
+		await request(entries[0]?.id ?? null);
+	};
+
+	/** loads the current page, or if `after` is set, adds the entries newer than that id to it. */
+	const request = async (after: number | null) => {
 		const seq = ++loadSeq;
 		loading = true;
 		try {
@@ -40,6 +54,7 @@
 					search: search || undefined,
 					client: client || undefined,
 					blockedOnly,
+					after: after ?? undefined,
 					offset,
 					limit,
 				}),
@@ -47,8 +62,14 @@
 			if (seq !== loadSeq) {
 				return;
 			} // superseded by a newer load
-			entries = r.entries;
-			total = r.total;
+			if (after === null) {
+				entries = r.entries;
+				total = r.total;
+			} else {
+				entries = [...r.entries, ...entries].slice(0, limit);
+				total += r.total;
+			}
+			now = Date.now();
 		} catch (e) {
 			if (seq === loadSeq && !isStatus(e, 401)) {
 				toaster.show('Failed to load query log', true);
@@ -74,11 +95,18 @@
 		if (!live) {
 			return;
 		}
+		let updates = 0;
 		const t = setInterval(() => {
-			if (offset === 0) {
-				load();
+			if (offset !== 0) {
+				return;
 			}
-		}, 4000);
+			updates += 1;
+			if (updates % liveUpdatesPerReload === 0) {
+				load();
+			} else {
+				loadNew();
+			}
+		}, liveIntervalMs);
 		return () => clearInterval(t);
 	});
 
@@ -184,7 +212,7 @@
 
 		{#snippet row(e)}
 			<tr class="hoverable clickable" onclick={() => openDetail(e)}>
-				<td class="muted nowrap" title={dateTime(e.time_ms)}>{relTime(e.time_ms)}</td>
+				<td class="muted nowrap" title={dateTime(e.time_ms)}>{relTime(e.time_ms, now)}</td>
 				<td class="domain-col">
 					<div class="domain-cell">
 						<span class="mono domain" title={e.question}>{e.question}</span>
@@ -226,7 +254,7 @@
 					<Badge tone={tone(e)}>{statusLabel(e)}</Badge>
 				</div>
 				<div class="log-card-meta muted">
-					{relTime(e.time_ms)} · {e.qtype} · {e.client_name ?? e.client_ip} · {duration(e.elapsed_ms)}
+					{relTime(e.time_ms, now)} · {e.qtype} · {e.client_name ?? e.client_ip} · {duration(e.elapsed_ms)}
 				</div>
 			</button>
 		{/snippet}

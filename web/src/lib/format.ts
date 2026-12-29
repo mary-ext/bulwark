@@ -57,8 +57,9 @@ export const duration = (milliseconds: number | null | undefined): string => {
 	return sFmt.format(milliseconds / 1000);
 };
 
-export const relTime = (epochMs: number): string => {
-	const diff = Date.now() - epochMs;
+/** formats how long before `now` a time was. */
+export const relTime = (epochMs: number, now: number): string => {
+	const diff = Math.max(0, now - epochMs);
 	const s = Math.floor(diff / 1000);
 	if (s < 60) {
 		return `${s}s ago`;

@@ -116,6 +116,13 @@ impl ClientMatcher {
 		}
 	}
 
+	/// whether a configured name contains `needle`, which must be lowercase.
+	pub fn has_name_containing(&self, needle: &str) -> bool {
+		self.entries
+			.iter()
+			.any(|e| e.name.to_ascii_lowercase().contains(needle))
+	}
+
 	/// returns the configured name for an IP.
 	pub fn name_for(&self, ip: IpAddr) -> Option<&str> {
 		self.best_match(ip).map(|e| e.name.as_ref())

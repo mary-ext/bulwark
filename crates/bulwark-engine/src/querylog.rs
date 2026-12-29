@@ -162,6 +162,8 @@ pub struct LogFilter {
 	pub client: Option<String>,
 	/// only blocked entries.
 	pub blocked_only: bool,
+	/// only entries stored after the one with this id.
+	pub after: Option<u64>,
 }
 
 /// a page of log results.

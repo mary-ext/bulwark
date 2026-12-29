@@ -38,6 +38,9 @@ const INSERT_SQL: &str = "INSERT INTO queries
      upstream, rule, list_id, allowlisted, rcode, answers, elapsed_ms)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)";
 
+/// the table when looking for the few entries after an id. the planner would rather read a whole index.
+const TABLE_BY_ID: &str = "queries NOT INDEXED";
+
 /// validates the columns used by reads and writes.
 const SCHEMA_PROBE: &str = "SELECT id, time_ms, client_ip, question, qtype, action, \
     blocked, upstream, rule, list_id, allowlisted, rcode, answers, elapsed_ms \
@@ -178,7 +181,8 @@ impl QueryStore {
 	) -> turso::Result<LogPage> {
 		let (where_sql, mut params) = self.build_where(filter, clients).await?;
 
-		let count_sql = format!("SELECT COUNT(*) FROM queries{where_sql}");
+		let table = filter.after.map_or("queries", |_| TABLE_BY_ID);
+		let count_sql = format!("SELECT COUNT(*) FROM {table}{where_sql}");
 		let total: i64 = self
 			.read
 			.query(&count_sql, Params::Positional(params.clone()))
@@ -195,7 +199,7 @@ impl QueryStore {
 		let page_sql = format!(
 			"SELECT id, time_ms, client_ip, question, qtype, action, upstream, \
              rule, list_id, allowlisted, rcode, answers, elapsed_ms \
-             FROM queries{where_sql} ORDER BY id DESC LIMIT ?{limit_n} OFFSET ?{offset_n}"
+             FROM {table}{where_sql} ORDER BY id DESC LIMIT ?{limit_n} OFFSET ?{offset_n}"
 		);
 		params.push(Value::Integer(range.limit as i64));
 		params.push(Value::Integer(range.offset as i64));
@@ -224,6 +228,11 @@ impl QueryStore {
 		let mut clauses: Vec<String> = Vec::new();
 		let mut params: Vec<Value> = Vec::new();
 
+		let after = filter.after.and_then(|id| i64::try_from(id).ok());
+		if let Some(id) = after {
+			params.push(Value::Integer(id));
+			clauses.push(format!("id > ?{}", params.len()));
+		}
 		if filter.blocked_only {
 			clauses.push("blocked = 1".into());
 		}
@@ -237,7 +246,9 @@ impl QueryStore {
 
 			// resolve CIDR-backed names against IPs present in the log.
 			let needle = client.to_ascii_lowercase();
-			let name_ips = self.distinct_client_ips_matching(clients, &needle).await?;
+			let name_ips = self
+				.distinct_client_ips_matching(clients, &needle, after)
+				.await?;
 			if name_ips.is_empty() {
 				clauses.push(ip_like);
 			} else {
@@ -265,16 +276,23 @@ impl QueryStore {
 		Ok((where_sql, params))
 	}
 
-	/// finds stored IPs whose current client name contains `needle`.
+	/// finds stored IPs whose current client name contains `needle`, in entries newer than `after`.
 	async fn distinct_client_ips_matching(
 		&self,
 		clients: &ClientMatcher,
 		needle: &str,
+		after: Option<i64>,
 	) -> turso::Result<Vec<String>> {
-		let mut rows = self
-			.read
-			.query("SELECT DISTINCT client_ip FROM queries", ())
-			.await?;
+		if !clients.has_name_containing(needle) {
+			return Ok(Vec::new());
+		}
+		let (table, params) = match after {
+			Some(id) => (TABLE_BY_ID, vec![Value::Integer(id)]),
+			None => ("queries", Vec::new()),
+		};
+		let condition = after.map_or("", |_| " WHERE id > ?1");
+		let sql = format!("SELECT DISTINCT client_ip FROM {table}{condition}");
+		let mut rows = self.read.query(&sql, Params::Positional(params)).await?;
 		let mut out = Vec::new();
 		while let Some(row) = rows.next().await? {
 			let ip: String = row.get(0)?;
@@ -586,6 +604,34 @@ mod tests {
 		.await;
 		assert_eq!(search.total, 1);
 		assert_eq!(search.entries[0].question, "good.example.com");
+	}
+
+	#[tokio::test]
+	async fn follows_new_entries() {
+		let store = store_with(&[entry(1, "a.com", "10.0.0.5", true)]).await;
+		let clients = ClientMatcher::build(&[ClientConfig {
+			id: "phone".into(),
+			name: "phone".into(),
+			ids: vec!["10.0.0.5".into()],
+			tags: vec![],
+			filtering_enabled: true,
+		}]);
+		let newest = page(&store, LogFilter::default(), &clients).await.entries[0].id;
+		let filter = LogFilter {
+			client: Some("phone".into()),
+			blocked_only: true,
+			after: Some(newest),
+			..Default::default()
+		};
+		assert_eq!(page(&store, filter.clone(), &clients).await.total, 0);
+		let more = [
+			entry(2, "b.com", "10.0.0.5", true),
+			entry(3, "c.com", "10.0.0.6", true),
+			entry(4, "d.com", "10.0.0.5", false),
+		];
+		store.insert_batch(&more).await.unwrap();
+		let new = page(&store, filter, &clients).await;
+		assert_eq!((new.total, &*new.entries[0].question), (1, "b.com"));
 	}
 
 	#[tokio::test]

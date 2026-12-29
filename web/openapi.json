@@ -945,6 +945,17 @@
             }
           },
           {
+            "name": "after",
+            "in": "query",
+            "description": "only return (and count) entries newer than the one with this id, for following the log.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "description": "matching entries to skip, newest first.",

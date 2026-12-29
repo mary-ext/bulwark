@@ -1145,6 +1145,9 @@ pub struct LogQuery {
 	/// only return blocked entries.
 	#[serde(default)]
 	pub blocked_only: bool,
+	/// only return (and count) entries newer than the one with this id, for following the log.
+	#[serde(default)]
+	pub after: Option<u64>,
 	/// matching entries to skip, newest first.
 	#[serde(default)]
 	pub offset: usize,
@@ -1173,6 +1176,7 @@ pub async fn get_querylog(
 		search: q.search,
 		client: q.client,
 		blocked_only: q.blocked_only,
+		after: q.after,
 	};
 	let range = PageRange {
 		offset: q.offset,
