@@ -15,11 +15,5 @@ tracing.workspace = true
 idna.workspace = true
 ipnet.workspace = true
 
-[dev-dependencies]
-# match the production allocator in memory probes.
-tikv-jemallocator = "0.8"
-# allocator telemetry.
-tikv-jemalloc-ctl = "0.8"
-
 [lints]
 workspace = true

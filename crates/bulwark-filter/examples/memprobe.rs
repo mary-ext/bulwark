@@ -10,8 +10,6 @@ use bulwark_filter::engine::FilterEngine;
 use bulwark_filter::list::Compiler;
 use bulwark_filter::rule::{ClientInfo, Rule};
 use bulwark_wire::consts::TYPE_A;
-#[global_allocator]
-static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 fn rss_kb() -> u64 {
 	let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -61,9 +59,6 @@ fn clean(s: &str) -> Option<String> {
 }
 
 fn main() {
-	if std::env::var("BGTHREAD").is_ok() {
-		tikv_jemalloc_ctl::background_thread::write(true).expect("enable background_thread");
-	}
 	let mut args = std::env::args().skip(1);
 	let (texts, iters): (Vec<(String, String)>, usize) = match std::env::var("LISTS") {
 		Ok(paths) => {
@@ -125,17 +120,6 @@ fn main() {
 	}
 	drop(texts);
 	let after = rss_kb();
-	let settled = match std::env::var("SETTLE_SECS")
-		.ok()
-		.and_then(|s| s.parse().ok())
-	{
-		Some(secs) if secs > 0 => {
-			std::thread::sleep(std::time::Duration::from_secs(secs));
-			Some(rss_kb())
-		}
-		_ => None,
-	};
-
 	let n = engine.len().max(1);
 	println!("rules                = {}", engine.len());
 	println!(
@@ -144,9 +128,6 @@ fn main() {
 	);
 	println!("RSS before build     = {:.1} MiB", before as f64 / 1024.0);
 	println!("RSS after build      = {:.1} MiB", after as f64 / 1024.0);
-	if let Some(s) = settled {
-		println!("RSS settled          = {:.1} MiB", s as f64 / 1024.0);
-	}
 	println!(
 		"retained / rule      = {:.0} bytes",
 		(after.saturating_sub(before)) as f64 * 1024.0 / n as f64
